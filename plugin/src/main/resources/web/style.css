@@ -9,6 +9,16 @@
     --accent-soft: #d7ecd3;
     --bar: #5aa653;
     --bar-2: #4a78c8;
+    /* Activiteiten: vaste volgorde, gecontroleerd op kleurenblindheid (buren in een stapel) */
+    --act-1: #2a78d6;
+    --act-2: #eb6834;
+    --act-3: #1baf7a;
+    --act-4: #eda100;
+    --act-5: #e87ba4;
+    --act-6: #008300;
+    --act-7: #6250d6;
+    --act-8: #e34948;
+    --act-other: #b9bdb5;
     --bar-track: #e6eae3;
     --danger: #b3261e;
     --radius: 10px;
@@ -28,6 +38,15 @@
         --accent-soft: #24361f;
         --bar: #69b961;
         --bar-2: #6f9be8;
+        --act-1: #3987e5;
+        --act-2: #d95926;
+        --act-3: #199e70;
+        --act-4: #c98500;
+        --act-5: #d55181;
+        --act-6: #0ca30c;
+        --act-7: #9085e9;
+        --act-8: #e66767;
+        --act-other: #565c53;
     --bar-track: #2a3029;
         --danger: #f2b8b5;
         --shadow: none;
@@ -283,9 +302,50 @@ h2 { font-size: 16px; margin: 0 0 14px; }
 }
 .column-labels span { flex: 1; min-width: 0; display: flex; justify-content: center; white-space: nowrap; }
 
-.column.stacked { flex-direction: column-reverse; justify-content: flex-start; align-items: stretch; gap: 1px; }
+.column.stacked { flex-direction: column-reverse; justify-content: flex-start; align-items: stretch; gap: 2px; }
+.column.stacked .column-fill { border-radius: 0; }
+.column.stacked .column-fill:last-child { border-radius: 4px 4px 0 0; }
 .column-fill.series-1, .series-legend .series-1 { background: var(--bar-2); }
-.series-legend { display: flex; gap: 16px; font-size: 13px; color: var(--muted); }
+.series-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 13px; color: var(--muted); }
+.act-1 { background: var(--act-1); }
+.act-2 { background: var(--act-2); }
+.act-3 { background: var(--act-3); }
+.act-4 { background: var(--act-4); }
+.act-5 { background: var(--act-5); }
+.act-6 { background: var(--act-6); }
+.act-7 { background: var(--act-7); }
+.act-8 { background: var(--act-8); }
+.act-other { background: var(--act-other); }
+.series-legend i.act-other { background: var(--act-other); }
+.series-legend i.act-1 { background: var(--act-1); }
+.series-legend i.act-2 { background: var(--act-2); }
+.series-legend i.act-3 { background: var(--act-3); }
+.series-legend i.act-4 { background: var(--act-4); }
+.series-legend i.act-5 { background: var(--act-5); }
+.series-legend i.act-6 { background: var(--act-6); }
+.series-legend i.act-7 { background: var(--act-7); }
+.series-legend i.act-8 { background: var(--act-8); }
+
+/* Verdeelbalk per speler: dun, 2px tussenruimte, ronde uiteinden */
+.share-bar { display: flex; gap: 2px; height: 8px; border-radius: 4px; overflow: hidden; min-width: 0; }
+.share-bar span { flex-basis: 0; min-width: 2px; }
+.compare { display: flex; flex-direction: column; margin-top: 12px; }
+.compare-row {
+    display: grid;
+    grid-template-columns: minmax(120px, 200px) 1fr minmax(150px, auto);
+    align-items: center;
+    gap: 14px;
+    padding: 8px 6px;
+    border-radius: 6px;
+    text-decoration: none;
+    font-size: 14px;
+}
+.compare-row:hover { background: var(--surface-2); }
+.compare-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.compare-name { display: flex; align-items: center; gap: 8px; font-weight: 600; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.compare-value { font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+.table-view { margin-top: 12px; font-size: 13px; }
+.table-view summary { cursor: pointer; color: var(--muted); }
 .series-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; background: var(--bar); }
 
 /* Tabel */
@@ -339,5 +399,7 @@ tbody tr:last-child td { border-bottom: none; }
     .grid { grid-template-columns: 1fr; }
     .kpis { grid-template-columns: 1fr 1fr; }
     .tabs a { padding: 10px; }
+    .compare-row { grid-template-columns: 1fr auto; gap: 6px 12px; }
+    .compare-row .share-bar { grid-column: 1 / -1; grid-row: 2; }
     .bar-row { grid-template-columns: minmax(70px, 110px) 1fr auto; }
 }

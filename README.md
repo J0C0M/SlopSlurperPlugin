@@ -47,6 +47,7 @@ Opties:
 | PowerShell | Bash | Effect |
 |---|---|---|
 | `-Reset` | `--reset` | Gooit `run/` weg en begint opnieuw met de verse templatewereld |
+| `-NewData` | `--new-data` | Archiveert de database en rapporten naar `run/plugins/SlopSlurperPlugin/archief/<datum>` en start met lege data. Je wereld blijft staan (zie [Schone data](#schone-data)) |
 | `-NoBuild` | `--no-build` | Start zonder de plugin opnieuw te bouwen |
 | `-NoBlueMap` | `--no-bluemap` | BlueMap (3D-kaart) niet downloaden |
 | `-Bots` | `--bots` | Offline mode en alleen bereikbaar vanaf je eigen pc, zodat de testbots kunnen inloggen (zie [Testbots](#testbots)) |
@@ -185,10 +186,37 @@ De plugin slaat spelersdata op in `run/plugins/SlopSlurperPlugin/data.db` (SQLit
 
 **Over posities:** `positions` legt elke `sample-seconds` vast waar iedere online speler is. Elke rij telt als `sample-seconds` speeltijd, dus de som geeft "tijd in biome X" of "tijd met speler Y". "Ondergronds" betekent: geen daglicht en een blok boven je hoofd. Een huis zonder ramen telt dus ook mee. In de Nether en de End is dit leeg. Bij 10 seconden zijn dat 360 rijen per speler per uur.
 
+**Activiteit per minuut:** voor elke minuut dat een speler online is, bepaalt de plugin één bezigheid: mijnen, verzamelen (hout, aarde, zand), bouwen, vechten, crafting, vissen, verkennen, AFK of overig. Dat staat in de tabel `activity_minutes` en is de basis voor "waar besteden spelers hun tijd aan".
+
+- Hoe het werkt: AFK gaat voor (minstens 30 seconden AFK in die minuut). Anders krijgt elke activiteit punten uit de events van die minuut, bijvoorbeeld 1 per gebroken steen, 3 per kill, 4 per vangst en 1 per 40 blokken lopen of varen. De hoogste score wint. Is geen enkele score hoog genoeg, dan is het "overig": online, maar zonder duidelijke bezigheid (rondhangen, chatten, in je inventory). Eén minuut "overig" tussen twee minuten met dezelfde activiteit telt mee als die activiteit, bijvoorbeeld een minuut zonder vangst tijdens het vissen.
+- Wanneer: elke minuut, voor de minuten van een paar minuten geleden. AFK wordt pas na `afk-timeout-seconds` bekend en sommige trackers schrijven pas na `flush-seconds` weg, dus de indeling loopt `afk-timeout-seconds` plus 2 minuten achter. Bij de eerste start wordt alle bestaande data ingedeeld.
+- Regels aanpassen: in `activity/ActivityClassifier`. Verhoog daar `VERSION`, dan wordt bij de volgende start alles opnieuw ingedeeld. De tests staan in `src/test` en draaien mee bij elke build.
+- Grenzen: totalen (schade, gebruikte blokken) hebben geen precieze tijd en tellen daarom minder zwaar. Farmen en handelen komen erbij zodra daar trackers voor zijn.
+
+**Rapport per serverrun:** stop je de server, dan schrijft de plugin een rapport naar `run/plugins/SlopSlurperPlugin/reports/server_<starttijd>.txt`. Per speler staat erin hoe lang hij online was, hoe die tijd verdeeld is over de activiteiten, een tijdlijn met één teken per minuut, wat er gebeurde (blokken, kills, crafting, vangsten) en wanneer hij doodging, met oorzaak. Bijvoorbeeld:
+
+```
+Bot_1 (bot): 6 min online in 1 sessie
+  mijnen 67% (4 min), verzamelen 17% (1 min), vechten 17% (1 min)
+  15:20 | VZMMMM
+  gebeurd: 175 block_break, 3 block_place, 4 craft, 2 mob_kill, 1 smelt
+```
+
+Is de server gecrasht, dan komt het rapport van die run bij de volgende start, tot het laatste moment dat de server nog leefde (de tabel `server_runs` houdt dat elke minuut bij). 
+### Schone data
+
+Wil je een test beginnen met lege data, bijvoorbeeld voor bots die je hebt aangepast, start dan met `-NewData` (Bash: `--new-data`). De oude database en rapporten gaan naar `run/plugins/SlopSlurperPlugin/archief/<datum>`, er wordt niets gewist. Je wereld, config en BlueMap blijven zoals ze waren.
+
+- **Terugzetten:** server stoppen, `data.db*` in `run/plugins/SlopSlurperPlugin` weghalen en de bestanden uit de archiefmap terugzetten.
+- **Bekijken of exporteren:** een gearchiveerde `data.db` is een gewoon SQLite-bestand, te openen met bijvoorbeeld DB Browser for SQLite.
+- **Bots onthouden zelf ook dingen:** hun spullen staan in de wereld en hun mijlpalen in `bots/state/`. Een bot met dezelfde naam begint dus niet met lege handen. Start nieuwe bots daarom met een andere naam, bijvoorbeeld `.\start-bots.ps1 --prefix V2`: dan zijn het nieuwe spelers, en kun je oude en nieuwe bots ook naast elkaar vergelijken.
+- **Echt alles opnieuw**, ook de wereld: `-Reset` en `bots/state/` weggooien. Dat wist je hele wereld in `run/`.
+
 - **In-game:** `/blockstats` toont hoeveel blokken je gebroken en geplaatst hebt, en je top 10. `/blockstats <speler>` doet dat voor een ander (alleen voor op).
 - **Dashboard:** zodra de server draait, open je **http://localhost:8080/**.
   - **Overzicht:** kerncijfers van de hele server, met tabbladen Spelers, Activiteit (speeltijd per dag, AFK, afstand), Blokken, Gevecht (ook de laatste doden met plek), Items, Crafting en Voortgang (XP en advancements).
-  - **Per speler:** verdeeld over de tabbladen Activiteit, Blokken, Gevecht, Items, Crafting, Voortgang en Locaties: speeltijd en AFK, de laatste sessies, activiteit per dag en per uur, blokken, gereedschap, gedode mobs en spelers, doodsoorzaken, schade, genezing, eten, crafting, smelten, enchanten, aambeeld, brouwen, en uit de posities: tijd per wereld en biome, ondergronds of bovengronds, tijd in voertuigen en met wie de speler het meest speelt.
+  - **Tijdsbesteding** (overzicht en per speler): waar de tijd naartoe gaat (mijnen, bouwen, verkennen, AFK, ...), op welk uur van de dag, per dag, en op het overzicht alle spelers naast elkaar. Komt uit de indeling per minuut hieronder; elke activiteit heeft een vaste kleur, gekozen zodat ook kleurenblinden de buren in een stapel uit elkaar houden. Onder de grafiek per dag staat dezelfde data als tabel.
+  - **Per speler:** verdeeld over de tabbladen Activiteit, Tijdsbesteding, Blokken, Gevecht, Items, Crafting, Voortgang en Locaties: speeltijd en AFK, de laatste sessies, activiteit per dag en per uur, blokken, gereedschap, gedode mobs en spelers, doodsoorzaken, schade, genezing, eten, crafting, smelten, enchanten, aambeeld, brouwen, en uit de posities: tijd per wereld en biome, ondergronds of bovengronds, tijd in voertuigen en met wie de speler het meest speelt.
   - **Heatmap:** waar spelers hun tijd doorbrengen, per wereld en voor iedereen of één speler. Je kunt zoomen (scrollen of knoppen) en slepen. Op de achtergrond staat een platte kaart van de wereld, als BlueMap geïnstalleerd is en de wereld gerenderd heeft; anders zie je alleen het raster.
   - **Toon:** bovenaan kies je echte spelers (standaard), bots of iedereen (zie [Testbots](#testbots)). Je browser onthoudt de keuze.
   - De pagina ververst elke 10 seconden.
@@ -219,11 +247,13 @@ Het dashboard haalt alles uit een JSON-API. Wil je later een andere frontend of 
 | `GET /api/players/{uuid}?days=14` | Details van één speler, met activiteit per uur over de laatste N dagen en `places` (tijd per wereld, biome, voertuig en met wie, in ms), `health` (schade en genezing in levenspunten, eten) en `crafting` |
 | `GET /api/heatmap[?player={uuid}]` | Gebroken blokken per chunk (wereld, chunk x/z, aantal, min/max y) |
 | `GET /api/heatmap/positions[?player={uuid}&world={naam}]` | Doorgebrachte tijd per chunk (wereld, chunk x/z, tijd in ms), uit de positie-samples |
+| `GET /api/activity[?days=14]` | Tijd per activiteit (ms): totaal, per uur (UTC) en per speler, plus `classifiedUntil` (tot waar ingedeeld is) |
+| `GET /api/players/{uuid}/activity[?days=14]` | Hetzelfde voor één speler, zonder de verdeling per speler |
 | `GET /api/stats[?player={uuid}&days=14]` | Sessies, blokken per uur, gebruikte blokken, gevecht, doden met plek, items, crafting, voortgang en geschatte afstand, voor één speler of de hele server |
 | `GET /api/map?world={naam}` en `/api/map/tile?world={naam}&lod=1&x=0&z=0` | Platte kaart van BlueMap: instellingen (JSON) en tegels (PNG). Zonder kaart 404, voor een niet-gerenderde tegel 204 |
 | `GET /api/config` | Instellingen voor de frontend, bijvoorbeeld of de 3D-kaart beschikbaar is |
 
-`overview`, `players`, `stats` en beide heatmaps accepteren `players=real` (alleen echte spelers), `players=bots` of `players=all` (standaard). Elke speler heeft een veld `bot`.
+`overview`, `players`, `stats`, `activity` en beide heatmaps accepteren `players=real` (alleen echte spelers), `players=bots` of `players=all` (standaard). Elke speler heeft een veld `bot`.
 
 ### Opbouw
 
@@ -232,6 +262,7 @@ Het dashboard haalt alles uit een JSON-API. Wil je later een andere frontend of 
 - `storage/GameEvent`: het ene datamodel voor alles wat er gebeurt. Alles komt in één tabel, `events`, met kolommen `type`, `subtype`, speler, wereld, x/y/z, `item`, `game_mode`, `value`, `meta` (JSON) en `created_at`. De mogelijke `type`-waarden en hun meta-velden staan in `storage/EventTypes`.
 - Twee uitzonderingen met een eigen tabel: `sessions` (één rij per sessie, wordt bijgewerkt) en `position_samples` (veel rijen met steeds dezelfde vaste velden, zie `storage/PositionSample`).
 - `storage/SqliteMigrations`: schemawijzigingen. Bij het opstarten werkt elke `data.db` zichzelf bij. Vóór een migratie op bestaande data maakt de plugin automatisch een backup (`data.db.backup-v<versie>`).
+- `activity/`: de indeling per minuut (`ActivityClassifier`, zonder Bukkit, zodat hij los te testen is). `storage/ActivityIndexer` vult er `activity_minutes` mee.
 - `web/WebServer`: de ingebouwde webserver (JDK `HttpServer`, geen extra dependencies).
 - `src/main/resources/web/`: de dashboard-frontend in pure HTML, CSS en JS, zonder externe libraries of CDN.
 

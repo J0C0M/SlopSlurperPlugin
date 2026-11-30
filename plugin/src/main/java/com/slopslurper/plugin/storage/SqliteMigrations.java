@@ -120,6 +120,38 @@ final class SqliteMigrations {
                         )""");
                 st.execute("CREATE INDEX idx_positions_player_time ON position_samples(player_uuid, created_at)");
                 st.execute("CREATE INDEX idx_positions_world ON position_samples(world, x, z)");
+            }),
+
+            new Migration(5, "activity_minutes-tabel (waar een speler elke minuut mee bezig was)", st -> {
+                // Eén rij per speler per online minuut; minute = begin van de minuut (epoch ms).
+                // Wordt gevuld door ActivityIndexer, die in activity_progress bijhoudt tot waar hij is.
+                st.execute("""
+                        CREATE TABLE activity_minutes (
+                            player_uuid TEXT    NOT NULL,
+                            minute      INTEGER NOT NULL,
+                            activity    TEXT    NOT NULL,
+                            PRIMARY KEY (player_uuid, minute)
+                        ) WITHOUT ROWID""");
+                st.execute("CREATE INDEX idx_activity_minute ON activity_minutes(minute)");
+                st.execute("""
+                        CREATE TABLE activity_progress (
+                            id               INTEGER PRIMARY KEY CHECK (id = 1),
+                            version          INTEGER NOT NULL,
+                            classified_until INTEGER NOT NULL
+                        )""");
+            }),
+
+            new Migration(6, "server_runs-tabel (van opstarten tot afsluiten)", st -> {
+                // last_seen_at wordt elke minuut bijgewerkt, zodat na een crash bekend is tot
+                // wanneer de server ongeveer draaide. ended_at is NULL zolang hij draait.
+                st.execute("""
+                        CREATE TABLE server_runs (
+                            id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                            started_at   INTEGER NOT NULL,
+                            last_seen_at INTEGER NOT NULL,
+                            ended_at     INTEGER,
+                            end_reason   TEXT
+                        )""");
             })
     );
 
