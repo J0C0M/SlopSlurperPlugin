@@ -40,6 +40,8 @@ import java.util.logging.Logger;
  *   GET /api/map?world=naam        instellingen van de platte kaart (404 als die er niet is)
  *   GET /api/map/tile?world=naam&lod=1&x=0&z=0  één kaarttegel als PNG
  *   De overzichten, heatmaps en stats accepteren ?players=all|real|bots (standaard all)
+ *   GET /api/activity[?days=N]     tijd per activiteit, per uur en per speler
+ *   GET /api/players/{uuid}/activity[?days=N] tijd per activiteit en per uur van één speler
  *   GET /api/config                instellingen voor de frontend (bijv. of de 3D-kaart beschikbaar is)
  */
 public final class WebServer {
@@ -153,6 +155,18 @@ public final class WebServer {
                 sendJson(exchange, 200, await(store.getOverview(TOP_SIZE, filter)));
             } else if (path.equals("/api/players")) {
                 sendJson(exchange, 200, await(store.getPlayers(filter)));
+            } else if (path.equals("/api/activity")) {
+                sendJson(exchange, 200, await(store.getActivity(null, sinceDays(exchange.getRequestURI()), filter)));
+            } else if (path.startsWith("/api/players/") && path.endsWith("/activity")) {
+                String id = path.substring("/api/players/".length(), path.length() - "/activity".length());
+                UUID uuid;
+                try {
+                    uuid = UUID.fromString(id);
+                } catch (IllegalArgumentException e) {
+                    sendJson(exchange, 400, Map.of("error", "Ongeldige UUID"));
+                    return;
+                }
+                sendJson(exchange, 200, await(store.getActivity(uuid, sinceDays(exchange.getRequestURI()), PlayerFilter.ALL)));
             } else if (path.startsWith("/api/players/")) {
                 UUID uuid;
                 try {
@@ -245,6 +259,11 @@ public final class WebServer {
             }
         }
         return null;
+    }
+
+    /** Begin van de periode uit {@code ?days=N} (standaard {@value #DEFAULT_DAYS} dagen). */
+    private static long sinceDays(URI uri) {
+        return System.currentTimeMillis() - TimeUnit.DAYS.toMillis(parseDays(uri));
     }
 
     private static int parseDays(URI uri) {

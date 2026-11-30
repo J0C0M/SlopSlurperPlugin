@@ -260,17 +260,137 @@
     // ---------- Activiteit (uur-buckets uit de API) ----------
 
     /** Gestapelde kolommen. points: [{label, values, title}], series: namen in dezelfde volgorde als values. */
+    /**
+     * Gestapelde kolommen. series: namen (kleuren series-0, series-1) of {label, cls} met een eigen
+     * kleurklasse. points[i].values heeft één waarde per reeks, onderaan de eerste.
+     */
     function stackedChart(points, series, labelEvery = 1) {
-        const max = Math.max(1, ...points.map(p => p.values[0] + p.values[1]));
+        const defs = series.map((s, i) => typeof s === "string" ? { label: s, cls: `series-${i}` } : s);
+        const max = Math.max(1, ...points.map(p => p.values.reduce((a, b) => a + b, 0)));
         return h("div", {},
-            h("div", { class: "series-legend" }, series.map((name, i) =>
-                h("span", {}, h("i", { class: `series-${i}`, "aria-hidden": "true" }), name))),
+            legend(defs),
             h("div", { class: "columns", role: "img", "aria-label": points.map(p => p.title).join(", ") },
                 points.map(p => h("div", { class: "column stacked", title: p.title },
                     p.values.map((v, i) => v > 0
-                        ? h("div", { class: `column-fill series-${i}`, style: `height:${(v / max) * 100}%` }) : null)))),
+                        ? h("div", { class: `column-fill ${defs[i].cls}`, style: `height:${(v / max) * 100}%` }) : null)))),
             h("div", { class: "column-labels", "aria-hidden": "true" },
                 points.map((p, i) => h("span", {}, i % labelEvery === 0 ? p.label : ""))));
+    }
+
+    function legend(defs) {
+        return h("div", { class: "series-legend" }, defs.map(d =>
+            h("span", {}, h("i", { class: d.cls, "aria-hidden": "true" }), d.label)));
+    }
+
+    // ---------- Tijdsbesteding (indeling per minuut) ----------
+
+    /**
+     * De activiteiten in vaste volgorde. Die volgorde bepaalt de kleur (act-1 t/m act-8) en de
+     * stapelvolgorde, en is gecontroleerd op kleurenblindheid: buren in een stapel blijven te
+     * onderscheiden. Overig is grijs. Een nieuwe activiteit gaat niet in een negende kleur.
+     */
+    const ACTIVITIES = [
+        { key: "mining", label: "Mijnen", cls: "act-1" },
+        { key: "building", label: "Bouwen", cls: "act-2" },
+        { key: "fishing", label: "Vissen", cls: "act-3" },
+        { key: "crafting", label: "Crafting", cls: "act-4" },
+        { key: "exploring", label: "Verkennen", cls: "act-5" },
+        { key: "gathering", label: "Verzamelen", cls: "act-6" },
+        { key: "afk", label: "AFK", cls: "act-7" },
+        { key: "combat", label: "Vechten", cls: "act-8" },
+        { key: "other", label: "Overig", cls: "act-other" },
+    ];
+    const activityLabel = key => ACTIVITIES.find(a => a.key === key)?.label ?? pretty(key);
+
+    /** Alleen de activiteiten die voorkomen, in de vaste volgorde (zodat kleuren nooit verspringen). */
+    function presentActivities(totals) {
+        const has = new Set((totals || []).filter(t => t.amount > 0).map(t => t.key));
+        return ACTIVITIES.filter(a => has.has(a.key));
+    }
+
+    function activityPerDay(hours, days, shown) {
+        const points = lastDays(days).map(p => ({ ...p, values: shown.map(() => 0) }));
+        for (const b of hours) {
+            const day = points.find(p => b.hourStart >= p.start && b.hourStart < p.end);
+            const i = shown.findIndex(a => a.key === b.activity);
+            if (day && i >= 0) day.values[i] += b.ms;
+        }
+        return points.map(p => {
+            const parts = shown.map((a, i) => p.values[i] ? `${a.label} ${duration(p.values[i])}` : null).filter(Boolean);
+            return { ...p, title: `${p.label}: ${parts.length ? parts.join(", ") : "niet gespeeld"}` };
+        });
+    }
+
+    /** Per uur van de dag (tijdzone van de kijker), opgeteld over alle dagen. */
+    function activityPerHourOfDay(hours, shown) {
+        const points = Array.from({ length: 24 }, (_, hour) => ({
+            label: String(hour).padStart(2, "0"), hour, values: shown.map(() => 0) }));
+        for (const b of hours) {
+            const i = shown.findIndex(a => a.key === b.activity);
+            if (i >= 0) points[new Date(b.hourStart).getHours()].values[i] += b.ms;
+        }
+        return points.map(p => {
+            const parts = shown.map((a, i) => p.values[i] ? `${a.label} ${duration(p.values[i])}` : null).filter(Boolean);
+            const span = `${p.label}:00–${String(p.hour + 1).padStart(2, "0")}:00`;
+            return { ...p, title: `${span}: ${parts.length ? parts.join(", ") : "niet gespeeld"}` };
+        });
+    }
+
+    /** Dunne verdeelbalk zonder tekst: de tekst ernaast geeft de cijfers, de tooltip per deel ook. */
+    function shareBar(totals, name) {
+        const total = totals.reduce((s, t) => s + t.amount, 0);
+        const parts = ACTIVITIES.map(a => ({ a, ms: totals.find(t => t.key === a.key)?.amount ?? 0 })).filter(p => p.ms > 0);
+        const describe = p => `${p.a.label} ${percent(p.ms, total)} (${duration(p.ms)})`;
+        return h("div", { class: "share-bar", role: "img", "aria-label": `${name}: ${parts.map(describe).join(", ")}` },
+            parts.map(p => h("span", { class: p.a.cls, style: `flex-grow:${p.ms}`, title: describe(p) })));
+    }
+
+    /** Tabelweergave van de grafiek per dag, voor wie de kleuren niet kan onderscheiden. */
+    function activityTable(points, shown) {
+        const rows = points.filter(p => p.values.some(v => v > 0));
+        if (!rows.length) return null;
+        return h("details", { class: "table-view" }, h("summary", {}, "Als tabel"),
+            h("div", { class: "table-wrap" }, h("table", { class: "static" },
+                h("thead", {}, h("tr", {}, h("th", {}, "Dag"), shown.map(a => h("th", { class: "num" }, a.label)))),
+                h("tbody", {}, rows.map(p => h("tr", {}, h("td", {}, p.label),
+                    p.values.map(v => h("td", { class: "num" }, v ? duration(v) : "–"))))))));
+    }
+
+    /** Blokken voor de tab Tijdsbesteding, voor de server of één speler. */
+    function timeBlocks(activity, players) {
+        const shown = presentActivities(activity?.totals);
+        if (!shown.length) {
+            return [{ title: "Tijdsbesteding", wide: true, content: h("p", { class: "muted" },
+                "Nog niets ingedeeld. Elke online minuut krijgt een activiteit, met een paar minuten vertraging (AFK is pas na de AFK-time-out bekend).") }];
+        }
+        const total = activity.totals.reduce((s, t) => s + t.amount, 0);
+        const sorted = [...activity.totals].sort((a, b) => b.amount - a.amount);
+        const points = activityPerDay(activity.hours, DAYS, shown);
+        const until = activity.classifiedUntil
+            ? h("p", { class: "hint" }, `Ingedeeld tot ${new Intl.DateTimeFormat("nl-NL", { hour: "2-digit", minute: "2-digit" }).format(new Date(activity.classifiedUntil))}; de laatste minuten volgen nog.`)
+            : null;
+        const blocks = [
+            { title: `Waar gaat de tijd naartoe? (laatste ${DAYS} dagen)`, content: h("div", {},
+                barList(sorted, activityLabel, ms => `${duration(ms)} · ${percent(ms, total)}`), until) },
+            { title: players ? "Wanneer doen spelers wat?" : "Wanneer doet deze speler wat?",
+                content: stackedChart(activityPerHourOfDay(activity.hours, shown), shown, 3) },
+            { title: `Tijdsbesteding per dag (laatste ${DAYS} dagen)`, wide: true,
+                content: h("div", {}, stackedChart(points, shown, 2), activityTable(points, shown)) },
+        ];
+        if (players?.length) {
+            blocks.push({ title: "Spelers vergelijken", wide: true, content: h("div", {},
+                legend(presentActivities(players.flatMap(p => p.totals))),
+                h("div", { class: "compare" }, players.map(p => {
+                    const top = [...p.totals].sort((a, b) => b.amount - a.amount)[0];
+                    return h("a", { class: "compare-row", href: `#/speler/${p.uuid}/tijd` },
+                        h("span", { class: "compare-name" }, avatar(p.name), p.name,
+                            p.bot ? h("span", { class: "muted" }, "(bot)") : null),
+                        shareBar(p.totals, p.name),
+                        h("span", { class: "compare-value" }, duration(p.totalMs),
+                            top ? h("span", { class: "muted" }, ` · vooral ${activityLabel(top.key).toLowerCase()}`) : null));
+                }))) });
+        }
+        return blocks;
     }
 
     /** De laatste N dagen als [{start, end, label, values: [0, 0]}], in de tijdzone van de kijker. */
@@ -351,6 +471,7 @@
     /** Tabbladen van het overzicht. Net als bij een speler, maar zonder detail: het gaat om de hele server. */
     const OVERVIEW_TABS = [
         { id: "spelers", label: "Spelers", blocks: ({ players }) => [{ title: "Spelers", content: playerTable(players), wide: true }] },
+        { id: "tijd", label: "Tijdsbesteding", blocks: ({ activity }) => timeBlocks(activity, activity?.players) },
         { id: "activiteit", label: "Activiteit", blocks: ({ stats }) => {
             const [perDay, afk] = playtimeBlocks(stats);
             return [{ ...perDay, wide: true }, afk, movementBlock(stats)];
@@ -368,9 +489,10 @@
 
     async function renderOverview(tabId, useCache) {
         const data = await pageData(`overview-${filter.value}`, useCache, async () => {
-            const [overview, players, stats] = await Promise.all([
-                api(filtered("/api/overview")), api(filtered("/api/players")), api(`${filtered("/api/stats")}&days=${DAYS}`)]);
-            return { overview, players, stats };
+            const [overview, players, stats, activity] = await Promise.all([
+                api(filtered("/api/overview")), api(filtered("/api/players")), api(`${filtered("/api/stats")}&days=${DAYS}`),
+                api(`${filtered("/api/activity")}&days=${DAYS}`)]);
+            return { overview, players, stats, activity };
         });
         const { overview, stats } = data;
         const active = OVERVIEW_TABS.find(t => t.id === tabId) ?? OVERVIEW_TABS[0];
@@ -443,6 +565,7 @@
     /** Tabbladen van de spelerspagina. Elk maakt van {detail, stats} blokken {title, content, wide?, empty?}. */
     const PLAYER_TABS = [
         { id: "activiteit", label: "Activiteit", blocks: activityBlocks },
+        { id: "tijd", label: "Tijdsbesteding", blocks: ({ activity }) => timeBlocks(activity) },
         { id: "blokken", label: "Blokken", blocks: blockBlocks },
         { id: "gevecht", label: "Gevecht", blocks: combatBlocks },
         { id: "items", label: "Items", blocks: itemBlocks },
@@ -452,11 +575,12 @@
     ];
 
     async function renderPlayer(uuid, tabId, useCache) {
-        const { detail, stats } = await pageData(uuid, useCache, async () => {
-            const [detail, stats] = await Promise.all([
+        const { detail, stats, activity } = await pageData(uuid, useCache, async () => {
+            const [detail, stats, activity] = await Promise.all([
                 api(`/api/players/${encodeURIComponent(uuid)}?days=${DAYS}`),
-                api(`/api/stats?player=${encodeURIComponent(uuid)}&days=${DAYS}`)]);
-            return { detail, stats };
+                api(`/api/stats?player=${encodeURIComponent(uuid)}&days=${DAYS}`),
+                api(`/api/players/${encodeURIComponent(uuid)}/activity?days=${DAYS}`)]);
+            return { detail, stats, activity };
         });
         const back = h("a", { href: "#/", class: "back" }, "← Overzicht");
 
@@ -482,7 +606,7 @@
                 kpi("Mobs gedood", nf.format(p.mobKills), p.pvpKills ? `en ${nf.format(p.pvpKills)} spelers` : null),
                 kpi("Doodgegaan", nf.format(p.deaths), topCause ? `meestal: ${deathCause(topCause.key)}` : null)),
             tabBar("Gegevens van deze speler", PLAYER_TABS, active, `#/speler/${uuid}`),
-            ...blockGrid(active.blocks({ detail, stats })),
+            ...blockGrid(active.blocks({ detail, stats, activity })),
         ];
     }
 

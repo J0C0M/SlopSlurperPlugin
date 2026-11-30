@@ -17,6 +17,9 @@ public final class SlopSlurperPlugin extends JavaPlugin {
     /** Hoe vaak de wachtrij naar de database wordt geschreven (20 ticks = 1 seconde). */
     private static final long FLUSH_INTERVAL_TICKS = 20L * 5;
 
+    /** Hoe vaak nieuwe minuten naar activiteit worden ingedeeld. */
+    private static final long ACTIVITY_INTERVAL_TICKS = 20L * 60;
+
     private DataStore database;
     private TrackerManager trackers;
     private WebServer webServer;
@@ -49,6 +52,11 @@ public final class SlopSlurperPlugin extends JavaPlugin {
         getCommand("blockstats").setTabCompleter(blockStats);
 
         getServer().getScheduler().runTaskTimer(this, database::flushAsync, FLUSH_INTERVAL_TICKS, FLUSH_INTERVAL_TICKS);
+
+        // AFK wordt pas na de time-out bekend, totalen pas na hun flush: zo lang wachten met indelen
+        long afkMs = getConfig().getLong("trackers.sessions.afk-timeout-seconds", 180) * 1000L;
+        long delayMs = afkMs + 2 * 60_000L;
+        getServer().getScheduler().runTaskTimer(this, () -> database.updateActivityAsync(delayMs), 20L * 10, ACTIVITY_INTERVAL_TICKS);
 
         // BlueMap is optioneel. BlueMapHeatmap pas aanmaken (en dus de klasse laden)
         // als de plugin er echt is, anders krijg je een NoClassDefFoundError.

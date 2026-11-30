@@ -1,6 +1,7 @@
 package com.slopslurper.plugin.storage;
 
 import com.google.gson.Gson;
+import com.slopslurper.plugin.storage.stats.ActivityStats;
 import com.slopslurper.plugin.storage.stats.ChunkHeat;
 import com.slopslurper.plugin.storage.stats.CountEntry;
 import com.slopslurper.plugin.storage.stats.Overview;
@@ -29,6 +30,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -65,7 +67,11 @@ public final class SqliteDataStore implements DataStore {
     private final Queue<SessionRecord> pendingSessions = new ConcurrentLinkedQueue<>();
     private final Queue<PositionSample> pendingPositions = new ConcurrentLinkedQueue<>();
 
+    private final AtomicBoolean indexing = new AtomicBoolean();
+
     private Connection connection;
+    private long runId = -1;
+    private long runStart;
 
     public SqliteDataStore(File dataFolder, Logger logger) {
         this.file = new File(dataFolder, "data.db");
@@ -83,6 +89,8 @@ public final class SqliteDataStore implements DataStore {
             }
             SqliteMigrations.migrate(connection, file, logger);
             closeDanglingSessions();
+            finishCrashedRuns();
+            startRun();
             return null;
         }).get();
     }
@@ -98,6 +106,55 @@ public final class SqliteDataStore implements DataStore {
             if (n > 0) {
                 logger.info(n + " sessie(s) van een vorige crash afgesloten op hun laatst bekende tijd.");
             }
+        }
+    }
+
+    /** Een run zonder einde is gecrasht: alsnog afsluiten (op de laatste hartslag) en een rapport schrijven. */
+    private void finishCrashedRuns() throws SQLException {
+        List<long[]> crashed = new ArrayList<>();
+        try (Statement st = connection.createStatement();
+             ResultSet rs = st.executeQuery("SELECT id, started_at, last_seen_at FROM server_runs WHERE ended_at IS NULL")) {
+            while (rs.next()) {
+                crashed.add(new long[]{rs.getLong(1), rs.getLong(2), rs.getLong(3)});
+            }
+        }
+        for (long[] run : crashed) {
+            endRun(run[0], run[1], run[2], "SERVER_CRASH");
+        }
+    }
+
+    private void startRun() throws SQLException {
+        runStart = System.currentTimeMillis();
+        try (PreparedStatement ps = connection.prepareStatement(
+                "INSERT INTO server_runs (started_at, last_seen_at) VALUES (?, ?)", Statement.RETURN_GENERATED_KEYS)) {
+            ps.setLong(1, runStart);
+            ps.setLong(2, runStart);
+            ps.executeUpdate();
+            try (ResultSet keys = ps.getGeneratedKeys()) {
+                runId = keys.next() ? keys.getLong(1) : -1;
+            }
+        }
+    }
+
+    /** Sluit een run af: eerst alles tot het einde indelen, dan het rapport schrijven. */
+    private void endRun(long id, long start, long end, String reason) {
+        try {
+            ActivityIndexer indexer = new ActivityIndexer(connection);
+            for (int i = 0; i < 1000 && indexer.step(end); i++) {
+                // in blokken tot het einde van de run
+            }
+            try (PreparedStatement ps = connection.prepareStatement(
+                    "UPDATE server_runs SET ended_at = ?, last_seen_at = ?, end_reason = ? WHERE id = ?")) {
+                ps.setLong(1, end);
+                ps.setLong(2, end);
+                ps.setString(3, reason);
+                ps.setLong(4, id);
+                ps.executeUpdate();
+            }
+            File report = new RunReport(connection).write(new File(file.getParentFile(), "reports"), start, end, reason);
+            logger.info("Rapport van deze serverrun: " + report.getPath());
+        } catch (Exception e) {
+            logger.log(Level.WARNING, "Kon de serverrun niet afsluiten of het rapport niet schrijven", e);
         }
     }
 
@@ -120,6 +177,45 @@ public final class SqliteDataStore implements DataStore {
     public void flushAsync() {
         if (!pending.isEmpty() || !pendingSessions.isEmpty() || !pendingPositions.isEmpty()) {
             executor.execute(this::flushNow);
+        }
+    }
+
+    @Override
+    public void updateActivityAsync(long delayMs) {
+        if (indexing.compareAndSet(false, true)) {
+            executor.execute(() -> indexActivity(delayMs));
+        }
+    }
+
+    /** Eén blok per keer, zodat queries van het dashboard ertussendoor kunnen. */
+    private void indexActivity(long delayMs) {
+        boolean more = false;
+        try {
+            if (connection != null) {
+                flushNow();
+                heartbeat();
+                more = new ActivityIndexer(connection).step(System.currentTimeMillis() - delayMs);
+            }
+        } catch (SQLException e) {
+            logger.log(Level.WARNING, "Kon activiteiten niet indelen", e);
+        }
+        try {
+            if (more && !executor.isShutdown()) {
+                executor.execute(() -> indexActivity(delayMs));
+                return;
+            }
+        } catch (java.util.concurrent.RejectedExecutionException ignored) {
+            // de database gaat net dicht
+        }
+        indexing.set(false);
+    }
+
+    /** Laat weten dat de server nog draait, voor het geval hij crasht. */
+    private void heartbeat() throws SQLException {
+        try (PreparedStatement ps = connection.prepareStatement("UPDATE server_runs SET last_seen_at = ? WHERE id = ?")) {
+            ps.setLong(1, System.currentTimeMillis());
+            ps.setLong(2, runId);
+            ps.executeUpdate();
         }
     }
 
@@ -434,6 +530,66 @@ public final class SqliteDataStore implements DataStore {
     }
 
     @Override
+    public CompletableFuture<ActivityStats> getActivity(UUID player, long since, PlayerFilter filter) {
+        Scope who = new Scope(player == null ? null : player.toString(), filter);
+        String from = " FROM activity_minutes WHERE minute >= ?";
+        return query(() -> {
+            List<CountEntry> totals = counts("SELECT activity, COUNT(*) * 60000 AS t" + from + who.and()
+                    + " GROUP BY activity ORDER BY t DESC", args(since, who));
+            List<ActivityStats.Hour> hours = new ArrayList<>();
+            try (PreparedStatement ps = prepare("SELECT (minute / 3600000) * 3600000 AS hour, activity, COUNT(*) * 60000"
+                    + from + who.and() + " GROUP BY hour, activity ORDER BY hour", args(since, who));
+                 ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    hours.add(new ActivityStats.Hour(rs.getLong(1), rs.getString(2), rs.getLong(3)));
+                }
+            }
+            List<ActivityStats.Player> players = player == null ? activityPerPlayer(from, who, since) : List.of();
+            long until = single("SELECT COALESCE(MAX(classified_until), 0) FROM activity_progress");
+            return new ActivityStats(totals, hours, players, until);
+        });
+    }
+
+    /** {@code since}, gevolgd door de parameter van de scope. */
+    private static Object[] args(long since, Scope who) {
+        Object[] rest = who.args();
+        Object[] all = new Object[rest.length + 1];
+        all[0] = since;
+        System.arraycopy(rest, 0, all, 1, rest.length);
+        return all;
+    }
+
+    private List<ActivityStats.Player> activityPerPlayer(String from, Scope who, long since) throws SQLException {
+        Map<String, List<CountEntry>> perPlayer = new LinkedHashMap<>();
+        try (PreparedStatement ps = prepare("SELECT player_uuid, activity, COUNT(*) * 60000 AS t" + from + who.and()
+                + " GROUP BY player_uuid, activity ORDER BY player_uuid, t DESC", args(since, who));
+             ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                perPlayer.computeIfAbsent(rs.getString(1), k -> new ArrayList<>())
+                        .add(new CountEntry(rs.getString(2), rs.getLong(3)));
+            }
+        }
+        List<ActivityStats.Player> result = new ArrayList<>();
+        try (PreparedStatement names = prepare(
+                "SELECT player_name FROM sessions WHERE player_uuid = ? ORDER BY started_at DESC LIMIT 1")) {
+            for (Map.Entry<String, List<CountEntry>> e : perPlayer.entrySet()) {
+                names.setString(1, e.getKey());
+                String name = e.getKey();
+                try (ResultSet rs = names.executeQuery()) {
+                    if (rs.next()) {
+                        name = rs.getString(1);
+                    }
+                }
+                long total = e.getValue().stream().mapToLong(CountEntry::amount).sum();
+                result.add(new ActivityStats.Player(e.getKey(), name, PlayerFilter.isBot(UUID.fromString(e.getKey())),
+                        total, e.getValue()));
+            }
+        }
+        result.sort((a, b) -> Long.compare(b.totalMs(), a.totalMs()));
+        return result;
+    }
+
+    @Override
     public CompletableFuture<Stats> getStats(UUID player, int limit, long since, PlayerFilter filter) {
         Scope who = new Scope(player == null ? null : player.toString(), filter);
         return query(() -> {
@@ -704,9 +860,13 @@ public final class SqliteDataStore implements DataStore {
     public void close() {
         executor.execute(() -> {
             flushNow();
+            if (connection != null && runId >= 0) {
+                endRun(runId, runStart, System.currentTimeMillis(), "STOPPED");
+            }
             try {
                 if (connection != null) {
                     connection.close();
+                    connection = null;
                 }
             } catch (SQLException e) {
                 logger.log(Level.WARNING, "Fout bij sluiten van de database", e);

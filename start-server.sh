@@ -5,6 +5,7 @@
 #           ./start-server.sh --no-build (alleen starten)
 #           ./start-server.sh --no-bluemap (BlueMap 3D-kaart niet downloaden)
 #           ./start-server.sh --bots     (offline mode, alleen vanaf deze pc, zodat bots/ kan inloggen)
+#           ./start-server.sh --new-data (database en rapporten archiveren, starten met lege data)
 set -euo pipefail
 
 # BlueMap 5.16 is de laatste versie die Minecraft 1.21.11 ondersteunt
@@ -21,12 +22,14 @@ RESET=0
 BUILD=1
 BLUEMAP=1
 BOTS=0
+NEWDATA=0
 for arg in "$@"; do
   case "$arg" in
     --reset) RESET=1 ;;
     --no-build) BUILD=0 ;;
     --no-bluemap) BLUEMAP=0 ;;
     --bots) BOTS=1 ;;
+    --new-data) NEWDATA=1 ;;
     *) echo "Onbekende optie: $arg"; exit 1 ;;
   esac
 done
@@ -134,6 +137,25 @@ fi
 if [ ! -d "$RUN" ]; then
   echo "run/ aanmaken vanuit server-template/..."
   cp -R "$TEMPLATE" "$RUN"
+fi
+
+# 3a. Schone data: database (met -wal/-shm en migratie-backups) en rapporten naar een archiefmap.
+#     De server staat hier gegarandeerd uit (stap 0), dus het bestand is niet in gebruik.
+if [ "$NEWDATA" = 1 ]; then
+  DATA_DIR="$RUN/plugins/SlopSlurperPlugin"
+  shopt -s nullglob
+  OLD=("$DATA_DIR"/data.db*)
+  [ -d "$DATA_DIR/reports" ] && OLD+=("$DATA_DIR/reports")
+  shopt -u nullglob
+  if [ ${#OLD[@]} -eq 0 ]; then
+    echo "Geen bestaande data gevonden; de server begint met een lege database."
+  else
+    ARCHIVE="$DATA_DIR/archief/$(date +%Y-%m-%d_%H-%M-%S)"
+    mkdir -p "$ARCHIVE"
+    mv "${OLD[@]}" "$ARCHIVE/"
+    echo "Oude data gearchiveerd in $ARCHIVE"
+    echo "Terugzetten: server stoppen, run/plugins/SlopSlurperPlugin/data.db* weghalen en de bestanden uit die map terugzetten."
+  fi
 fi
 
 # 3b. Botmodus. Bots hebben geen Minecraft-account, dus de server moet in offline mode.

@@ -4,8 +4,10 @@
 #           .\start-server.ps1 -NoBuild   (alleen starten, plugin niet opnieuw bouwen)
 #           .\start-server.ps1 -NoBlueMap (BlueMap 3D-kaart niet downloaden)
 #           .\start-server.ps1 -Bots      (offline mode, alleen vanaf deze pc, zodat bots/ kan inloggen)
+#           .\start-server.ps1 -NewData   (database en rapporten archiveren, starten met lege data)
 param(
     [switch]$Reset,
+    [switch]$NewData,
     [switch]$NoBuild,
     [switch]$NoBlueMap,
     [switch]$Bots,
@@ -131,6 +133,25 @@ if ($Reset -and (Test-Path $run)) {
 if (-not (Test-Path $run)) {
     Write-Host "run/ aanmaken vanuit server-template/..."
     Copy-Item -Recurse $template $run
+}
+
+# 3a. Schone data: database (met -wal/-shm en migratie-backups) en rapporten naar een archiefmap.
+#     De server staat hier gegarandeerd uit (stap 0), dus het bestand is niet in gebruik.
+if ($NewData) {
+    $dataDir = Join-Path $run "plugins\SlopSlurperPlugin"
+    $old = @()
+    if (Test-Path $dataDir) {
+        $old = @(Get-ChildItem $dataDir -Filter "data.db*" -File) + @(Get-Item (Join-Path $dataDir "reports") -ErrorAction SilentlyContinue)
+    }
+    if ($old.Count -eq 0) {
+        Write-Host "Geen bestaande data gevonden; de server begint met een lege database."
+    } else {
+        $archive = Join-Path $dataDir ("archief\" + (Get-Date -Format "yyyy-MM-dd_HH-mm-ss"))
+        New-Item -ItemType Directory -Force $archive | Out-Null
+        $old | Move-Item -Destination $archive
+        Write-Host "Oude data gearchiveerd in $archive"
+        Write-Host "Terugzetten: server stoppen, run\plugins\SlopSlurperPlugin\data.db* weghalen en de bestanden uit die map terugzetten."
+    }
 }
 
 # 3b. Botmodus. Bots hebben geen Minecraft-account, dus de server moet in offline mode.
