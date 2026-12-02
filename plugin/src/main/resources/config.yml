@@ -64,6 +64,10 @@ trackers:
     enabled: true
     # Zo vaak wordt het opgetelde totaal opgeslagen.
     flush-seconds: 60
+  # De server zelf, elke minuut: TPS, MSPT, spelers online en per wereld de tijd en het weer.
+  server:
+    enabled: true
+    sample-seconds: 60
   # Elke paar seconden per speler: wereld, positie, biome, ondergronds, voertuig
   # en wie er in de buurt is. Basis voor "waar besteden spelers hun tijd".
   positions:

@@ -6,6 +6,7 @@ import com.slopslurper.plugin.storage.stats.Overview;
 import com.slopslurper.plugin.storage.stats.PlayerDetail;
 import com.slopslurper.plugin.storage.stats.PlayerSummary;
 import com.slopslurper.plugin.storage.stats.PositionHeat;
+import com.slopslurper.plugin.storage.stats.ServerStats;
 import com.slopslurper.plugin.storage.stats.Stats;
 
 import java.util.List;
@@ -40,6 +41,9 @@ public interface DataStore {
 
     /** Zet een positie-sample in de wachtrij. Net als events goedkoop vanaf de main thread. */
     void recordPosition(PositionSample sample);
+
+    /** Zet een meting van de server in de wachtrij. */
+    void recordServerSample(ServerSample sample);
 
     /** Schrijft de wachtrij weg op de achtergrond. */
     void flushAsync();
@@ -96,4 +100,7 @@ public interface DataStore {
      * @param since  begin van de periode (epoch ms)
      */
     CompletableFuture<ActivityStats> getActivity(UUID player, long since, PlayerFilter filter);
+
+    /** Hoe de server draaide: per uur sinds {@code since}, en weer en dag/nacht in die periode. */
+    CompletableFuture<ServerStats> getServerStats(long since);
 }

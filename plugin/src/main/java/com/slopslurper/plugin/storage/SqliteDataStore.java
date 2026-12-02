@@ -8,6 +8,7 @@ import com.slopslurper.plugin.storage.stats.Overview;
 import com.slopslurper.plugin.storage.stats.PlayerDetail;
 import com.slopslurper.plugin.storage.stats.PlayerSummary;
 import com.slopslurper.plugin.storage.stats.PositionHeat;
+import com.slopslurper.plugin.storage.stats.ServerStats;
 import com.slopslurper.plugin.storage.stats.Stats;
 
 import java.io.File;
@@ -66,6 +67,7 @@ public final class SqliteDataStore implements DataStore {
     private final Queue<GameEvent> pending = new ConcurrentLinkedQueue<>();
     private final Queue<SessionRecord> pendingSessions = new ConcurrentLinkedQueue<>();
     private final Queue<PositionSample> pendingPositions = new ConcurrentLinkedQueue<>();
+    private final Queue<ServerSample> pendingServer = new ConcurrentLinkedQueue<>();
 
     private final AtomicBoolean indexing = new AtomicBoolean();
 
@@ -174,8 +176,13 @@ public final class SqliteDataStore implements DataStore {
     }
 
     @Override
+    public void recordServerSample(ServerSample sample) {
+        pendingServer.add(sample);
+    }
+
+    @Override
     public void flushAsync() {
-        if (!pending.isEmpty() || !pendingSessions.isEmpty() || !pendingPositions.isEmpty()) {
+        if (!pending.isEmpty() || !pendingSessions.isEmpty() || !pendingPositions.isEmpty() || !pendingServer.isEmpty()) {
             executor.execute(this::flushNow);
         }
     }
@@ -236,6 +243,9 @@ public final class SqliteDataStore implements DataStore {
             + "biome, underground, vehicle, game_mode, nearby_count, nearby, interval_ms, created_at) "
             + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 
+    private static final String SERVER_INSERT = "INSERT INTO server_samples (created_at, interval_ms, tps, mspt, "
+            + "players_online, worlds) VALUES (?, ?, ?, ?, ?, ?)";
+
     private static <T> List<T> drain(Queue<T> queue) {
         List<T> result = new ArrayList<>();
         T item;
@@ -252,7 +262,8 @@ public final class SqliteDataStore implements DataStore {
         List<GameEvent> batch = drain(pending);
         List<SessionRecord> sessions = drain(pendingSessions);
         List<PositionSample> positions = drain(pendingPositions);
-        if (batch.isEmpty() && sessions.isEmpty() && positions.isEmpty()) {
+        List<ServerSample> server = drain(pendingServer);
+        if (batch.isEmpty() && sessions.isEmpty() && positions.isEmpty() && server.isEmpty()) {
             return;
         }
 
@@ -311,6 +322,18 @@ public final class SqliteDataStore implements DataStore {
                             : gson.toJson(p.nearby().stream().map(UUID::toString).toList()));
                     ps.setLong(12, p.intervalMs());
                     ps.setLong(13, p.createdAt());
+                    ps.addBatch();
+                }
+                ps.executeBatch();
+            }
+            try (PreparedStatement ps = connection.prepareStatement(SERVER_INSERT)) {
+                for (ServerSample s : server) {
+                    ps.setLong(1, s.createdAt());
+                    ps.setLong(2, s.intervalMs());
+                    ps.setDouble(3, s.tps());
+                    ps.setDouble(4, s.mspt());
+                    ps.setInt(5, s.playersOnline());
+                    ps.setString(6, gson.toJson(s.worlds()));
                     ps.addBatch();
                 }
                 ps.executeBatch();
@@ -747,6 +770,42 @@ public final class SqliteDataStore implements DataStore {
                 .map(e -> new CountEntry(e.getKey(), Math.round(e.getValue())))
                 .sorted((a, b) -> Long.compare(b.amount(), a.amount()))
                 .toList();
+    }
+
+    @Override
+    public CompletableFuture<ServerStats> getServerStats(long since) {
+        return query(() -> {
+            List<ServerStats.Hour> hours = new ArrayList<>();
+            try (PreparedStatement ps = prepare("SELECT (created_at / 3600000) * 3600000 AS hour, AVG(tps), MIN(tps), "
+                    + "AVG(mspt), MAX(players_online) FROM server_samples WHERE created_at >= ? GROUP BY hour ORDER BY hour", since);
+                 ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    hours.add(new ServerStats.Hour(rs.getLong(1), round2(rs.getDouble(2)), round2(rs.getDouble(3)),
+                            round2(rs.getDouble(4)), rs.getInt(5)));
+                }
+            }
+            // Per meting de toestand van de overworld; elke meting telt voor interval_ms
+            String overworld = "FROM server_samples s, json_each(s.worlds) w WHERE s.created_at >= ? "
+                    + "AND json_extract(w.value, '$.name') = 'world'";
+            List<CountEntry> weather = counts("SELECT CASE WHEN json_extract(w.value, '$.thunder') THEN 'THUNDER' "
+                    + "WHEN json_extract(w.value, '$.storm') THEN 'RAIN' ELSE 'CLEAR' END AS kind, SUM(s.interval_ms) AS t "
+                    + overworld + " GROUP BY kind ORDER BY t DESC", since);
+            // Nacht volgens Minecraft: van 13000 tot 23000 ticks (dan spawnen er monsters)
+            List<CountEntry> daylight = counts("SELECT CASE WHEN json_extract(w.value, '$.time') % 24000 BETWEEN 13000 AND 22999 "
+                    + "THEN 'NIGHT' ELSE 'DAY' END AS part, SUM(s.interval_ms) AS t " + overworld + " GROUP BY part ORDER BY t DESC", since);
+            ServerStats.Latest latest = null;
+            try (PreparedStatement ps = prepare("SELECT created_at, tps, mspt, players_online FROM server_samples "
+                    + "ORDER BY created_at DESC LIMIT 1"); ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    latest = new ServerStats.Latest(rs.getLong(1), rs.getDouble(2), rs.getDouble(3), rs.getInt(4));
+                }
+            }
+            return new ServerStats(hours, weather, daylight, latest);
+        });
+    }
+
+    private static double round2(double v) {
+        return Math.round(v * 100) / 100.0;
     }
 
     /** Duur van een sessie; bij een lopende sessie tot de laatste tussenstand. */

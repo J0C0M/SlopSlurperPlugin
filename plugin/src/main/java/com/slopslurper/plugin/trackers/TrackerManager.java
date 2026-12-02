@@ -33,7 +33,8 @@ public final class TrackerManager {
             InteractionTracker::new,
             ItemTracker::new,
             ProgressTracker::new,
-            PositionTracker::new
+            PositionTracker::new,
+            ServerTracker::new
     );
 
     private final JavaPlugin plugin;
