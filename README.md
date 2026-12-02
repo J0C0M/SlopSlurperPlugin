@@ -185,6 +185,7 @@ De plugin slaat spelersdata op in `run/plugins/SlopSlurperPlugin/data.db` (SQLit
 | `interactions` | Rechtsklikken op deuren, luiken, poorten, knoppen, hendels, werkstations en redstone (opgeteld per bloktype), en slapen. Kisten en andere opslag niet. Events `interact` en `sleep`. | `flush-seconds` (60) |
 | `items` | Opgepakte en weggegooide items (opgeteld per item), en gereedschap en armor dat kapotgaat. Events `pickup`, `drop` en `item_break`. | `flush-seconds` (60) |
 | `progress` | Verdiende XP per bron (opgeteld), gestegen levels en advancements met de tijd sinds de eerste join. Events `xp`, `level` en `advancement`. | `flush-seconds` (60) |
+| `client` | Per sessie: client (vanilla, Fabric, Lunar, ...), versie, taal en gemiddelde ping. Komt bij de sessie in `sessions` (kolommen `client_*` en `ping_*`); zonder de tracker `sessions` gebeurt er niets. | `ping-seconds` (30) |
 | `server` | Elke minuut de server zelf: TPS, MSPT, spelers online en per wereld de tijd van de dag en het weer. Eigen tabel `server_samples`. | `sample-seconds` (60) |
 | `positions` | Elke paar seconden per speler: wereld, positie, biome, ondergronds of niet, voertuig (boot, paard, minecart, elytra) en welke spelers in de buurt zijn. Eigen tabel `position_samples`. | `sample-seconds` (10), `nearby-radius` (32) |
 
@@ -222,9 +223,9 @@ Wil je een test beginnen met lege data, bijvoorbeeld voor bots die je hebt aange
 
 - **In-game:** `/blockstats` toont hoeveel blokken je gebroken en geplaatst hebt, en je top 10. `/blockstats <speler>` doet dat voor een ander (alleen voor op).
 - **Dashboard:** zodra de server draait, open je **http://localhost:8080/**.
-  - **Overzicht:** kerncijfers van de hele server, met tabbladen Spelers, Activiteit (speeltijd per dag, AFK, afstand), Blokken, Gevecht (ook de laatste doden met plek), Items, Crafting, Voortgang (XP en advancements) en Server (TPS, spelers online, weer en dag of nacht).
+  - **Overzicht:** kerncijfers van de hele server, met tabbladen Spelers, Activiteit (speeltijd per dag, AFK, afstand), Blokken, Gevecht (ook de laatste doden met plek), Items, Crafting, Voortgang (XP en advancements) en Server (TPS, spelers online, weer, dag of nacht, en welke clients, talen en ping spelers hebben).
   - **Tijdsbesteding** (overzicht en per speler): waar de tijd naartoe gaat (mijnen, bouwen, verkennen, AFK, ...), op welk uur van de dag, per dag, en op het overzicht alle spelers naast elkaar. Komt uit de indeling per minuut hieronder; elke activiteit heeft een vaste kleur, gekozen zodat ook kleurenblinden de buren in een stapel uit elkaar houden. Onder de grafiek per dag staat dezelfde data als tabel.
-  - **Per speler:** verdeeld over de tabbladen Activiteit, Tijdsbesteding, Blokken, Gevecht, Items, Crafting, Voortgang en Locaties: speeltijd en AFK, de laatste sessies, activiteit per dag en per uur, blokken, gereedschap, gedode mobs en spelers, doodsoorzaken, schade, genezing, eten, crafting, smelten, enchanten, aambeeld, brouwen, en uit de posities: tijd per wereld en biome, ondergronds of bovengronds, tijd in voertuigen en met wie de speler het meest speelt.
+  - **Per speler:** verdeeld over de tabbladen Activiteit, Tijdsbesteding, Blokken, Gevecht, Items, Crafting, Voortgang en Locaties: speeltijd en AFK, de laatste sessies, activiteit per dag en per uur, blokken, gereedschap, gedode mobs en spelers, doodsoorzaken, schade, genezing, eten, crafting, smelten, enchanten, aambeeld, brouwen, en uit de posities: tijd per wereld en biome, ondergronds of bovengronds, tijd in voertuigen en met wie de speler het meest speelt, plus zijn client, taal en ping (Activiteit).
   - **Heatmap:** waar spelers hun tijd doorbrengen, per wereld en voor iedereen of één speler. Je kunt zoomen (scrollen of knoppen) en slepen. Op de achtergrond staat een platte kaart van de wereld, als BlueMap geïnstalleerd is en de wereld gerenderd heeft; anders zie je alleen het raster.
   - **Toon:** bovenaan kies je echte spelers (standaard), bots of iedereen (zie [Testbots](#testbots)). Je browser onthoudt de keuze.
   - De pagina ververst elke 10 seconden.
@@ -259,7 +260,7 @@ Het dashboard haalt alles uit een JSON-API. Wil je later een andere frontend of 
 | `GET /api/players/{uuid}/activity[?days=14]` | Hetzelfde voor één speler, zonder de verdeling per speler |
 | `GET /api/stats[?player={uuid}&days=14]` | Sessies, blokken per uur, gebruikte blokken, gevecht, doden met plek, items, crafting, voortgang en geschatte afstand, voor één speler of de hele server |
 | `GET /api/map?world={naam}` en `/api/map/tile?world={naam}&lod=1&x=0&z=0` | Platte kaart van BlueMap: instellingen (JSON) en tegels (PNG). Zonder kaart 404, voor een niet-gerenderde tegel 204 |
-| `GET /api/server[?days=14]` | Per uur: gemiddelde en laagste TPS, MSPT en meeste spelers online; plus weer en dag/nacht in de overworld (ms) en de laatste meting. Niet te filteren op bots |
+| `GET /api/server[?days=14]` | Per uur: gemiddelde en laagste TPS, MSPT en meeste spelers online; plus weer en dag/nacht in de overworld (ms), de laatste meting en `clients` (client, versie, taal en ping uit de laatste sessie per speler). Alleen `clients` volgt het filter `players=` |
 | `GET /api/config` | Instellingen voor de frontend, bijvoorbeeld of de 3D-kaart beschikbaar is |
 
 `overview`, `players`, `stats`, `activity` en beide heatmaps accepteren `players=real` (alleen echte spelers), `players=bots` of `players=all` (standaard). Elke speler heeft een veld `bot`.

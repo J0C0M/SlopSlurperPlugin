@@ -168,6 +168,15 @@ final class SqliteMigrations {
                             worlds         TEXT    NOT NULL
                         )""");
                 st.execute("CREATE INDEX idx_server_samples_time ON server_samples(created_at)");
+            }),
+
+            new Migration(8, "client-kolommen op sessions (brand, versie, taal, ping)", st -> {
+                st.execute("ALTER TABLE sessions ADD COLUMN client_brand TEXT");
+                st.execute("ALTER TABLE sessions ADD COLUMN client_protocol INTEGER");
+                st.execute("ALTER TABLE sessions ADD COLUMN client_version TEXT");
+                st.execute("ALTER TABLE sessions ADD COLUMN client_locale TEXT");
+                st.execute("ALTER TABLE sessions ADD COLUMN ping_avg_ms INTEGER");
+                st.execute("ALTER TABLE sessions ADD COLUMN ping_samples INTEGER");
             })
     );
 

@@ -42,7 +42,7 @@ import java.util.logging.Logger;
  *   De overzichten, heatmaps en stats accepteren ?players=all|real|bots (standaard all)
  *   GET /api/activity[?days=N]     tijd per activiteit, per uur en per speler
  *   GET /api/players/{uuid}/activity[?days=N] tijd per activiteit en per uur van één speler
- *   GET /api/server[?days=N]           TPS, spelers online, weer en dag/nacht per uur
+ *   GET /api/server[?days=N]           TPS, spelers online, weer en dag/nacht per uur, en clients
  *   GET /api/config                instellingen voor de frontend (bijv. of de 3D-kaart beschikbaar is)
  */
 public final class WebServer {
@@ -154,7 +154,7 @@ public final class WebServer {
                 }
             } else if (path.equals("/api/server")) {
                 sendJson(exchange, 200, await(store.getServerStats(System.currentTimeMillis()
-                        - TimeUnit.DAYS.toMillis(parseDays(exchange.getRequestURI())))));
+                        - TimeUnit.DAYS.toMillis(parseDays(exchange.getRequestURI())), filter)));
             } else if (path.equals("/api/overview")) {
                 sendJson(exchange, 200, await(store.getOverview(TOP_SIZE, filter)));
             } else if (path.equals("/api/players")) {

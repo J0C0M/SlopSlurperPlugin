@@ -68,6 +68,11 @@ trackers:
   server:
     enabled: true
     sample-seconds: 60
+  # Per sessie: client (vanilla, Fabric, Lunar, ...), versie, taal en gemiddelde ping.
+  client:
+    enabled: true
+    # Zo vaak wordt de ping gemeten.
+    ping-seconds: 30
   # Elke paar seconden per speler: wereld, positie, biome, ondergronds, voertuig
   # en wie er in de buurt is. Basis voor "waar besteden spelers hun tijd".
   positions:

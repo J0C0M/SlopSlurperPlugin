@@ -45,6 +45,9 @@ public interface DataStore {
     /** Zet een meting van de server in de wachtrij. */
     void recordServerSample(ServerSample sample);
 
+    /** Client-info bij de laatste sessie van de speler. Na de sessie zelf weggeschreven. */
+    void saveClientInfo(ClientInfo info);
+
     /** Schrijft de wachtrij weg op de achtergrond. */
     void flushAsync();
 
@@ -101,6 +104,9 @@ public interface DataStore {
      */
     CompletableFuture<ActivityStats> getActivity(UUID player, long since, PlayerFilter filter);
 
-    /** Hoe de server draaide: per uur sinds {@code since}, en weer en dag/nacht in die periode. */
-    CompletableFuture<ServerStats> getServerStats(long since);
+    /**
+     * Hoe de server draaide: per uur sinds {@code since}, en weer en dag/nacht in die periode.
+     * Plus de clients van de spelers (laatste sessie per speler); alleen daarvoor telt {@code filter}.
+     */
+    CompletableFuture<ServerStats> getServerStats(long since, PlayerFilter filter);
 }
