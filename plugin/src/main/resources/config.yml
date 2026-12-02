@@ -64,6 +64,19 @@ trackers:
     enabled: true
     # Zo vaak wordt het opgetelde totaal opgeslagen.
     flush-seconds: 60
+  # Dieren fokken en temmen, en rijden (paard, varken, boot, minecart) met de duur.
+  animals:
+    enabled: true
+  # Wisselen van wereld, portalen en teleports (oorzaak en afstand).
+  worlds:
+    enabled: true
+  # Handel met villagers, en kisten, vaten, shulkerboxen en enderkisten openen.
+  trading:
+    enabled: true
+  # Hoeveel chatberichten en welke commando's (alleen de naam). Nooit de inhoud.
+  social:
+    enabled: true
+    flush-seconds: 60
   # De server zelf, elke minuut: TPS, MSPT, spelers online en per wereld de tijd en het weer.
   server:
     enabled: true

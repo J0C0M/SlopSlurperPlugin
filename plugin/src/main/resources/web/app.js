@@ -476,6 +476,19 @@
         try { return languages.of(tag); } catch { return tag; }
     }
 
+    function portalName(key) {
+        return { NETHER_PORTAL: "Netherportaal", END_PORTAL: "Endportaal", END_GATEWAY: "End-gateway" }[key] ?? pretty(key);
+    }
+
+    function teleportCause(key) {
+        return {
+            COMMAND: "Commando", PLUGIN: "Plugin", ENDER_PEARL: "Enderparel", CHORUS_FRUIT: "Chorusvrucht",
+            SPECTATE: "Meekijken (spectator)", CONSUMABLE_EFFECT: "Effect van eten of drinken",
+        }[key] ?? pretty(key);
+    }
+
+    const commandName = key => key === "UNKNOWN" ? "Onbekend commando" : `/${key}`;
+
     function weatherName(key) {
         return { CLEAR: "Helder", RAIN: "Regen of sneeuw", THUNDER: "Onweer" }[key] ?? pretty(key);
     }
@@ -559,6 +572,9 @@
         { id: "items", label: "Items", blocks: ({ stats }) => itemBlocks({ stats }) },
         { id: "crafting", label: "Crafting", blocks: ({ stats }) => craftingBlocks({ stats }) },
         { id: "voortgang", label: "Voortgang", blocks: ({ stats }) => progressBlocks({ stats }) },
+        { id: "dieren", label: "Dieren", blocks: ({ stats }) => animalBlocks({ stats }) },
+        { id: "wereld", label: "Wereld", blocks: ({ stats }) => travelBlocks(stats) },
+        { id: "sociaal", label: "Sociaal", blocks: ({ stats }) => socialBlocks({ stats }) },
         { id: "server", label: "Server", blocks: ({ server }) => serverBlocks(server) },
     ];
 
@@ -646,6 +662,8 @@
         { id: "items", label: "Items", blocks: itemBlocks },
         { id: "crafting", label: "Crafting", blocks: craftingBlocks },
         { id: "voortgang", label: "Voortgang", blocks: progressBlocks },
+        { id: "dieren", label: "Dieren", blocks: animalBlocks },
+        { id: "sociaal", label: "Sociaal", blocks: d => socialBlocks(d, companionsBlock(d.detail.places)) },
         { id: "locaties", label: "Locaties", blocks: placeBlocks },
     ];
 
@@ -789,6 +807,46 @@
             bars("Kapotgegaan", stats.items.broken),
             bars("Gegeten", stats.health.food),
             bars("Gevangen bij het vissen", stats.catches),
+            bars("Opslag geopend", stats.trading.containers),
+        ];
+    }
+
+    function animalBlocks({ stats }) {
+        const { bred, tamed, ridden } = stats.animals;
+        return [
+            bars("Gefokt", bred),
+            bars("Getemd", tamed),
+            bars("Gereden (tijd)", ridden, pretty, duration),
+        ];
+    }
+
+    /** Wereldwissels, portalen en teleports. Tijd per wereld staat bij Locaties (uit de posities). */
+    function travelBlocks(stats) {
+        const { changes, portals, teleports } = stats.world;
+        return [
+            bars("Naar welke wereld", changes, prettyWorld),
+            bars("Portalen", portals, portalName),
+            bars("Teleports", teleports, teleportCause),
+        ];
+    }
+
+    /** Chat (alleen aantallen), commando's (alleen namen), handel en, voor de server, wie samen speelt. */
+    function socialBlocks({ stats }, companions = null) {
+        const { chatMessages, commands, pairs } = stats.social;
+        const { bought, professions, emeralds } = stats.trading;
+        const commandBlock = bars("Commando's", commands, commandName);
+        commandBlock.content = h("div", {},
+            h("p", { class: "muted" }, `${nf.format(chatMessages)} chatberichten. Van chat en commando's bewaren we nooit de inhoud.`),
+            commandBlock.empty ? h("p", { class: "muted" }, "Nog geen commando's.") : commandBlock.content);
+        commandBlock.empty = !chatMessages && commandBlock.empty;
+        const tradeBlock = bars("Gekocht bij villagers", bought);
+        if (emeralds) tradeBlock.content = h("div", {},
+            h("p", { class: "muted" }, `${nf.format(emeralds)} emeralds uitgegeven.`), tradeBlock.content);
+        return [
+            commandBlock,
+            companions ?? bars("Speelt het meest samen", pairs, asIs, duration),
+            tradeBlock,
+            bars("Handel per beroep", professions, pretty),
         ];
     }
 
@@ -803,26 +861,31 @@
     }
 
     /** Uit de positie-samples: werelden, biomen, ondergronds, voertuigen en met wie. */
-    function placeBlocks({ detail: { player, places } }) {
+    /** Met wie de speler het meest in de buurt was, uit de positie-samples. */
+    function companionsBlock(places) {
+        const block = bars("Speelt het meest met", places?.companions, asIs, duration);
+        if (places?.sampledMs) block.content = h("div", {},
+            h("p", { class: "muted" }, `${percent(places.withOthersMs, places.sampledMs)} van de tijd met andere spelers in de buurt.`),
+            block.content);
+        return block;
+    }
+
+    function placeBlocks({ detail: { player, places }, stats }) {
         if (!places || !places.sampledMs) {
             return [{ title: "Waar speelt deze speler?", wide: true, content: h("p", { class: "muted" },
-                "Nog geen positie-data. Zolang de speler online is, wordt elke paar seconden vastgelegd waar hij is.") }];
+                "Nog geen positie-data. Zolang de speler online is, wordt elke paar seconden vastgelegd waar hij is.") },
+                ...travelBlocks(stats)];
         }
         const depth = [
             { key: "Ondergronds of binnen", amount: places.undergroundMs },
             { key: "Bovengronds", amount: places.surfaceMs },
         ];
-        const companions = bars("Speelt het meest met", places.companions, asIs, duration);
-        companions.content = h("div", {},
-            h("p", { class: "muted" },
-                `${percent(places.withOthersMs, places.sampledMs)} van de tijd met andere spelers in de buurt.`),
-            companions.content);
         return [
             bars("Tijd per wereld", places.worlds, prettyWorld, duration),
             bars("Biomen", places.biomes, pretty, duration),
             bars("Ondergronds of bovengronds", depth, asIs, duration),
             bars("Onderweg", places.vehicles, pretty, duration),
-            companions,
+            ...travelBlocks(stats),
             { title: "Op de kaart", content: h("a", { href: `#/heatmap/world/${player.uuid}` }, "Bekijk de heatmap van deze speler →") },
         ];
     }

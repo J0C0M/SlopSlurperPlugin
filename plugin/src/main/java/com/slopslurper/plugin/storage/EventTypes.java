@@ -86,6 +86,36 @@ public final class EventTypes {
     /** Advancement behaald. subtype = naam (bijv. story/mine_stone), meta: since_join_ms, playtime_ms. */
     public static final String ADVANCEMENT = "advancement";
 
+    /** Speler fokt dieren. subtype = soort jong, item = voer. */
+    public static final String BREED = "breed";
+
+    /** Speler temt een dier. subtype = soort. */
+    public static final String TAME = "tame";
+
+    /** Een rit is voorbij. subtype = waarop (HORSE, PIG, OAK_BOAT, MINECART, ...), value = duur in ms. */
+    public static final String RIDE = "ride";
+
+    /** Speler komt in een andere wereld. subtype = nieuwe wereld, meta.from = vorige. */
+    public static final String WORLD_CHANGE = "world_change";
+
+    /** Speler gebruikt een portaal. subtype = NETHER_PORTAL, END_PORTAL of END_GATEWAY, plek = vertrek, meta.to = wereld. */
+    public static final String PORTAL = "portal";
+
+    /** Teleport. subtype = oorzaak (COMMAND, ENDER_PEARL, CHORUS_FRUIT, ...), meta: to (wereld), distance (zelfde wereld). */
+    public static final String TELEPORT = "teleport";
+
+    /** Ruil met een villager. subtype = gekocht item, value = aantal, meta: price, emeralds, profession, villager_level. */
+    public static final String TRADE = "trade";
+
+    /** Opslag geopend. subtype = CHEST, BARREL, ENDER_CHEST, een shulkerbox of een entity (CHEST_MINECART, ...). */
+    public static final String CONTAINER_OPEN = "container_open";
+
+    /** Opgeteld aantal chatberichten (nooit de inhoud). value = aantal. */
+    public static final String CHAT = "chat";
+
+    /** Opgeteld gebruik van een commando. subtype = naam zonder argumenten, of UNKNOWN; value = aantal. */
+    public static final String COMMAND = "command";
+
     /** Speler komt online. meta.session = sessie-id. */
     public static final String SESSION_START = "session_start";
 

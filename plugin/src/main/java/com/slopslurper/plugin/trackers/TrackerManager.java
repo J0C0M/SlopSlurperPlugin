@@ -34,6 +34,10 @@ public final class TrackerManager {
             ItemTracker::new,
             ProgressTracker::new,
             PositionTracker::new,
+            AnimalTracker::new,
+            WorldTracker::new,
+            TradeTracker::new,
+            SocialTracker::new,
             ServerTracker::new,
             ClientTracker::new
     );
