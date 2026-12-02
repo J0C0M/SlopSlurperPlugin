@@ -33,8 +33,41 @@ public record Stats(
         List<CountEntry> interactions,
         long sleeps,
         Progress progress,
-        Client client
+        Client client,
+        Animals animals,
+        World world,
+        Trading trading,
+        Social social
 ) {
+
+    /** @param ridden totale rijtijd per soort (paard, boot, ...), in ms */
+    public record Animals(List<CountEntry> bred, List<CountEntry> tamed, List<CountEntry> ridden) {
+    }
+
+    /**
+     * @param changes   aantal keer naar elke wereld gewisseld
+     * @param portals   aantal keer per soort portaal
+     * @param teleports aantal teleports per oorzaak
+     */
+    public record World(List<CountEntry> changes, List<CountEntry> portals, List<CountEntry> teleports) {
+    }
+
+    /**
+     * @param bought      gekochte items (aantal)
+     * @param professions aantal ruilen per beroep van de villager
+     * @param emeralds    totaal uitgegeven emeralds
+     * @param containers  aantal keer geopend per soort opslag
+     */
+    public record Trading(List<CountEntry> bought, List<CountEntry> professions, long emeralds, List<CountEntry> containers) {
+    }
+
+    /**
+     * @param chatMessages aantal chatberichten (nooit de inhoud)
+     * @param commands     gebruik per commando (alleen de naam)
+     * @param pairs        alleen voor de hele server: wie het langst samen speelde ("A + B", in ms); per speler {@code null}
+     */
+    public record Social(long chatMessages, List<CountEntry> commands, List<CountEntry> pairs) {
+    }
 
     /** Client van de laatste sessie (alleen voor één speler); {@code null} als die niet bekend is. */
     public record Client(String brand, String version, String locale, Integer pingAvgMs, long since) {

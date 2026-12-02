@@ -669,7 +669,26 @@ public final class SqliteDataStore implements DataStore {
                             topValues(EventTypes.XP, who, limit),
                             topValues(EventTypes.LEVEL, who, Integer.MAX_VALUE).stream().mapToLong(CountEntry::amount).sum(),
                             advancements(who, limit)),
-                    player == null ? null : client(player.toString()));
+                    player == null ? null : client(player.toString()),
+                    new Stats.Animals(
+                            topSubtypes(EventTypes.BREED, who, limit),
+                            topSubtypes(EventTypes.TAME, who, limit),
+                            topValues(EventTypes.RIDE, who, limit)),
+                    new Stats.World(
+                            topSubtypes(EventTypes.WORLD_CHANGE, who, limit),
+                            topSubtypes(EventTypes.PORTAL, who, limit),
+                            topSubtypes(EventTypes.TELEPORT, who, limit)),
+                    new Stats.Trading(
+                            topValues(EventTypes.TRADE, who, limit),
+                            metaCounts(EventTypes.TRADE, "profession", who, limit),
+                            single("SELECT COALESCE(SUM(json_extract(meta, '$.emeralds')), 0) FROM events WHERE type = '"
+                                    + EventTypes.TRADE + "'" + who.and(), who.args()),
+                            topSubtypes(EventTypes.CONTAINER_OPEN, who, limit)),
+                    new Stats.Social(
+                            single("SELECT COALESCE(SUM(value), 0) FROM events WHERE type = '" + EventTypes.CHAT + "'"
+                                    + who.and(), who.args()),
+                            topValues(EventTypes.COMMAND, who, limit),
+                            player == null ? pairs(filter, limit) : null));
         });
     }
 
@@ -933,6 +952,26 @@ public final class SqliteDataStore implements DataStore {
     private List<CountEntry> topSubtypes(String type, Scope who, int limit) throws SQLException {
         return counts("SELECT subtype, COUNT(*) AS n FROM events WHERE type = '" + type + "'" + who.and()
                 + " GROUP BY subtype ORDER BY n DESC LIMIT ?", who.args(limit));
+    }
+
+    /** Hoe vaak elke waarde van een meta-veld voorkomt, bijv. het beroep bij een ruil. */
+    private List<CountEntry> metaCounts(String type, String field, Scope who, int limit) throws SQLException {
+        return counts("SELECT json_extract(meta, '$." + field + "') AS k, COUNT(*) AS n FROM events WHERE type = '" + type + "'"
+                + who.and() + " GROUP BY k ORDER BY n DESC LIMIT ?", who.args(limit));
+    }
+
+    /**
+     * Wie het langst samen speelde, uit de positie-samples (spelers in elkaars buurt). Elk paar staat
+     * in de samples van allebei; we tellen alleen die van de speler met de kleinste UUID, anders telt
+     * de tijd dubbel.
+     */
+    private List<CountEntry> pairs(PlayerFilter filter, int limit) throws SQLException {
+        String name = "COALESCE((SELECT e.player_name FROM events e WHERE e.player_uuid = %s ORDER BY e.created_at DESC LIMIT 1), %s)";
+        return counts("SELECT " + String.format(name, "p.player_uuid", "p.player_uuid") + " || ' + ' || "
+                + String.format(name, "j.value", "j.value") + " AS pair, SUM(p.interval_ms) AS t "
+                + "FROM position_samples p, json_each(p.nearby) j "
+                + "WHERE p.nearby IS NOT NULL AND p.player_uuid < j.value" + filter.and("p.player_uuid") + filter.and("j.value")
+                + " GROUP BY p.player_uuid, j.value ORDER BY t DESC LIMIT ?", limit);
     }
 
     /** Als {@link #topSubtypes}, maar telt {@code value} op (aantal items, levenspunten) in plaats van rijen. */
