@@ -247,8 +247,9 @@
     }
 
     /** Kolomgrafiek. points: [{label, value, title}]. Toont elk n-de label. */
-    function columnChart(points, labelEvery = 1) {
-        const max = Math.max(1, ...points.map(p => p.value));
+    /** Kolomgrafiek. Met `scale` een vaste bovenkant (bijv. 20 voor TPS), anders de hoogste waarde. */
+    function columnChart(points, labelEvery = 1, scale = null) {
+        const max = scale ?? Math.max(1, ...points.map(p => p.value));
         return h("div", {},
             h("div", { class: "columns", role: "img", "aria-label": points.map(p => p.title).join(", ") },
                 points.map(p => h("div", { class: "column", title: p.title },
@@ -443,6 +444,79 @@
         }));
     }
 
+    // ---------- Server ----------
+
+    const timeFmt = new Intl.DateTimeFormat("nl-NL", { hour: "2-digit", minute: "2-digit" });
+    const decimal = new Intl.NumberFormat("nl-NL", { maximumFractionDigits: 1 });
+
+    /** De laatste 24 uur, per uur, in de tijdzone van de kijker. Uren zonder meting zijn 0. */
+    function last24Hours(hours, valueOf, titleOf) {
+        const now = new Date();
+        now.setMinutes(0, 0, 0);
+        return Array.from({ length: 24 }, (_, i) => {
+            const start = +now - (23 - i) * 3_600_000;
+            const hour = hours.find(x => x.hourStart === start);
+            const label = String(new Date(start).getHours()).padStart(2, "0");
+            return { label, value: hour ? valueOf(hour) : 0,
+                title: `${label}:00: ${hour ? titleOf(hour) : "geen meting (server uit)"}` };
+        });
+    }
+
+    /** vanilla -> "Vanilla", lunarclient -> "Lunar Client" */
+    function clientBrand(key) {
+        return { vanilla: "Vanilla", fabric: "Fabric", forge: "Forge", neoforge: "NeoForge", quilt: "Quilt",
+            lunarclient: "Lunar Client", feather: "Feather", badlion: "Badlion", unknown: "Onbekend" }[key.toLowerCase()] ?? key;
+    }
+
+    const languages = new Intl.DisplayNames(["nl"], { type: "language" });
+
+    /** nl-NL -> "Nederlands (Nederland)" */
+    function languageName(tag) {
+        if (!tag) return null;
+        try { return languages.of(tag); } catch { return tag; }
+    }
+
+    function weatherName(key) {
+        return { CLEAR: "Helder", RAIN: "Regen of sneeuw", THUNDER: "Onweer" }[key] ?? pretty(key);
+    }
+
+    /** Clients van de spelers (laatste sessie per speler), binnen het filter bovenaan. */
+    function clientBlocks(c) {
+        if (!c?.players) return [{ title: "Clients", empty: true, content: null }];
+        const pingBlock = bars("Ping (gemiddeld per speler)", c.pings, key => `${key} ms`);
+        if (c.avgPingMs != null) pingBlock.content = h("div", {},
+            h("p", { class: "muted" }, `Gemiddeld ${nf.format(c.avgPingMs)} ms over ${nf.format(c.players)} spelers.`), pingBlock.content);
+        return [
+            bars("Clients", c.brands, clientBrand),
+            bars("Versies", c.versions, asIs),
+            bars("Taal", c.locales, languageName),
+            pingBlock,
+        ];
+    }
+
+    function serverBlocks(server) {
+        if (!server?.latest && !server?.clients?.players) {
+            return [{ title: "Server", wide: true, content: h("p", { class: "muted" },
+                "Nog geen metingen. De server-tracker meet elke minuut; kom zo terug.") }];
+        }
+        if (!server.latest) return clientBlocks(server.clients);
+        const l = server.latest;
+        const tpsChart = columnChart(last24Hours(server.hours, x => x.avgTps,
+            x => `gemiddeld ${decimal.format(x.avgTps)} TPS, laagst ${decimal.format(x.minTps)}, ${decimal.format(x.avgMspt)} ms per tick`), 3, 20);
+        return [
+            { title: "TPS per uur (laatste 24 uur)", wide: true, content: h("div", {},
+                h("p", { class: "muted" }, `Nu ${decimal.format(l.tps)} TPS en ${decimal.format(l.mspt)} ms per tick `
+                    + `(gemeten om ${timeFmt.format(new Date(l.time))}). 20 TPS is perfect; boven 50 ms per tick loopt de server achter.`),
+                tpsChart) },
+            { title: "Spelers online per uur (laatste 24 uur)", wide: true, content: columnChart(last24Hours(server.hours,
+                x => x.maxPlayers, x => `hoogstens ${nf.format(x.maxPlayers)} online`), 3) },
+            bars(`Weer in de overworld (laatste ${DAYS} dagen)`, server.weather, weatherName, duration),
+            bars(`Dag of nacht in de overworld (laatste ${DAYS} dagen)`, server.daylight,
+                key => ({ DAY: "Dag", NIGHT: "Nacht" }[key] ?? key), duration),
+            ...clientBlocks(server.clients),
+        ];
+    }
+
     // ---------- Pagina's ----------
 
     function playerTable(players) {
@@ -485,14 +559,15 @@
         { id: "items", label: "Items", blocks: ({ stats }) => itemBlocks({ stats }) },
         { id: "crafting", label: "Crafting", blocks: ({ stats }) => craftingBlocks({ stats }) },
         { id: "voortgang", label: "Voortgang", blocks: ({ stats }) => progressBlocks({ stats }) },
+        { id: "server", label: "Server", blocks: ({ server }) => serverBlocks(server) },
     ];
 
     async function renderOverview(tabId, useCache) {
         const data = await pageData(`overview-${filter.value}`, useCache, async () => {
-            const [overview, players, stats, activity] = await Promise.all([
+            const [overview, players, stats, activity, server] = await Promise.all([
                 api(filtered("/api/overview")), api(filtered("/api/players")), api(`${filtered("/api/stats")}&days=${DAYS}`),
-                api(`${filtered("/api/activity")}&days=${DAYS}`)]);
-            return { overview, players, stats, activity };
+                api(`${filtered("/api/activity")}&days=${DAYS}`), api(`/api/server?days=${DAYS}`)]);
+            return { overview, players, stats, activity, server };
         });
         const { overview, stats } = data;
         const active = OVERVIEW_TABS.find(t => t.id === tabId) ?? OVERVIEW_TABS[0];
@@ -652,8 +727,21 @@
             { title: "Wanneer speelt deze speler?", content: columnChart(perHourOfDay(detail.activity), 3) },
             afkBlock,
             movementBlock(stats),
+            connectionBlock(stats.client),
             { title: "Laatste sessies", content: sessionTable(detail.sessions || []), wide: true },
         ];
+    }
+
+    /** Client van de laatste sessie: welk programma, versie, taal en ping. */
+    function connectionBlock(client) {
+        if (!client) return { title: "Verbinding", empty: true, content: null };
+        const row = (label, value) => [h("dt", {}, label), h("dd", {}, value ?? "–")];
+        return { title: "Verbinding", content: h("dl", { class: "facts" },
+            row("Client", client.brand ? clientBrand(client.brand) : "onbekend"),
+            row("Versie", client.version),
+            row("Taal", languageName(client.locale)),
+            row("Gemiddelde ping", client.pingAvgMs == null ? null : `${nf.format(client.pingAvgMs)} ms`),
+            row("Sessie van", dateTimeFmt.format(new Date(client.since)))) };
     }
 
     function blockBlocks({ detail: d, stats }) {

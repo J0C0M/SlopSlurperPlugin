@@ -152,6 +152,31 @@ final class SqliteMigrations {
                             ended_at     INTEGER,
                             end_reason   TEXT
                         )""");
+            }),
+
+            new Migration(7, "server_samples-tabel (TPS, spelers online, tijd en weer)", st -> {
+                // Eén rij per meting. worlds is een JSON-array met per wereld name, time, storm,
+                // thunder en players.
+                st.execute("""
+                        CREATE TABLE server_samples (
+                            id             INTEGER PRIMARY KEY AUTOINCREMENT,
+                            created_at     INTEGER NOT NULL,
+                            interval_ms    INTEGER NOT NULL,
+                            tps            REAL    NOT NULL,
+                            mspt           REAL    NOT NULL,
+                            players_online INTEGER NOT NULL,
+                            worlds         TEXT    NOT NULL
+                        )""");
+                st.execute("CREATE INDEX idx_server_samples_time ON server_samples(created_at)");
+            }),
+
+            new Migration(8, "client-kolommen op sessions (brand, versie, taal, ping)", st -> {
+                st.execute("ALTER TABLE sessions ADD COLUMN client_brand TEXT");
+                st.execute("ALTER TABLE sessions ADD COLUMN client_protocol INTEGER");
+                st.execute("ALTER TABLE sessions ADD COLUMN client_version TEXT");
+                st.execute("ALTER TABLE sessions ADD COLUMN client_locale TEXT");
+                st.execute("ALTER TABLE sessions ADD COLUMN ping_avg_ms INTEGER");
+                st.execute("ALTER TABLE sessions ADD COLUMN ping_samples INTEGER");
             })
     );
 

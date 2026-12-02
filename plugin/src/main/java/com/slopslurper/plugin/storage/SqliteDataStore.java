@@ -8,6 +8,7 @@ import com.slopslurper.plugin.storage.stats.Overview;
 import com.slopslurper.plugin.storage.stats.PlayerDetail;
 import com.slopslurper.plugin.storage.stats.PlayerSummary;
 import com.slopslurper.plugin.storage.stats.PositionHeat;
+import com.slopslurper.plugin.storage.stats.ServerStats;
 import com.slopslurper.plugin.storage.stats.Stats;
 
 import java.io.File;
@@ -66,6 +67,8 @@ public final class SqliteDataStore implements DataStore {
     private final Queue<GameEvent> pending = new ConcurrentLinkedQueue<>();
     private final Queue<SessionRecord> pendingSessions = new ConcurrentLinkedQueue<>();
     private final Queue<PositionSample> pendingPositions = new ConcurrentLinkedQueue<>();
+    private final Queue<ServerSample> pendingServer = new ConcurrentLinkedQueue<>();
+    private final Queue<ClientInfo> pendingClients = new ConcurrentLinkedQueue<>();
 
     private final AtomicBoolean indexing = new AtomicBoolean();
 
@@ -174,8 +177,19 @@ public final class SqliteDataStore implements DataStore {
     }
 
     @Override
+    public void recordServerSample(ServerSample sample) {
+        pendingServer.add(sample);
+    }
+
+    @Override
+    public void saveClientInfo(ClientInfo info) {
+        pendingClients.add(info);
+    }
+
+    @Override
     public void flushAsync() {
-        if (!pending.isEmpty() || !pendingSessions.isEmpty() || !pendingPositions.isEmpty()) {
+        if (!pending.isEmpty() || !pendingSessions.isEmpty() || !pendingPositions.isEmpty() || !pendingServer.isEmpty()
+                || !pendingClients.isEmpty()) {
             executor.execute(this::flushNow);
         }
     }
@@ -236,6 +250,15 @@ public final class SqliteDataStore implements DataStore {
             + "biome, underground, vehicle, game_mode, nearby_count, nearby, interval_ms, created_at) "
             + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 
+    // COALESCE: een brand die later niet meer gemeld wordt, niet wissen
+    private static final String CLIENT_UPDATE = """
+            UPDATE sessions SET client_brand = COALESCE(?, client_brand), client_protocol = ?, client_version = ?,
+                client_locale = ?, ping_avg_ms = ?, ping_samples = ?
+            WHERE id = (SELECT id FROM sessions WHERE player_uuid = ? ORDER BY started_at DESC LIMIT 1)""";
+
+    private static final String SERVER_INSERT = "INSERT INTO server_samples (created_at, interval_ms, tps, mspt, "
+            + "players_online, worlds) VALUES (?, ?, ?, ?, ?, ?)";
+
     private static <T> List<T> drain(Queue<T> queue) {
         List<T> result = new ArrayList<>();
         T item;
@@ -252,7 +275,9 @@ public final class SqliteDataStore implements DataStore {
         List<GameEvent> batch = drain(pending);
         List<SessionRecord> sessions = drain(pendingSessions);
         List<PositionSample> positions = drain(pendingPositions);
-        if (batch.isEmpty() && sessions.isEmpty() && positions.isEmpty()) {
+        List<ServerSample> server = drain(pendingServer);
+        List<ClientInfo> clients = drain(pendingClients);
+        if (batch.isEmpty() && sessions.isEmpty() && positions.isEmpty() && server.isEmpty() && clients.isEmpty()) {
             return;
         }
 
@@ -273,6 +298,19 @@ public final class SqliteDataStore implements DataStore {
                     }
                     ps.setLong(7, rec.afkMs());
                     ps.setString(8, rec.endReason());
+                    ps.executeUpdate();
+                }
+            }
+            // Na de sessies: een nieuwe sessie staat er dan al
+            try (PreparedStatement ps = connection.prepareStatement(CLIENT_UPDATE)) {
+                for (ClientInfo c : clients) {
+                    ps.setString(1, c.brand());
+                    ps.setInt(2, c.protocol());
+                    ps.setString(3, c.version());
+                    ps.setString(4, c.locale());
+                    setInt(ps, 5, c.pingAvgMs());
+                    ps.setInt(6, c.pingSamples());
+                    ps.setString(7, c.playerUuid().toString());
                     ps.executeUpdate();
                 }
             }
@@ -311,6 +349,18 @@ public final class SqliteDataStore implements DataStore {
                             : gson.toJson(p.nearby().stream().map(UUID::toString).toList()));
                     ps.setLong(12, p.intervalMs());
                     ps.setLong(13, p.createdAt());
+                    ps.addBatch();
+                }
+                ps.executeBatch();
+            }
+            try (PreparedStatement ps = connection.prepareStatement(SERVER_INSERT)) {
+                for (ServerSample s : server) {
+                    ps.setLong(1, s.createdAt());
+                    ps.setLong(2, s.intervalMs());
+                    ps.setDouble(3, s.tps());
+                    ps.setDouble(4, s.mspt());
+                    ps.setInt(5, s.playersOnline());
+                    ps.setString(6, gson.toJson(s.worlds()));
                     ps.addBatch();
                 }
                 ps.executeBatch();
@@ -618,7 +668,8 @@ public final class SqliteDataStore implements DataStore {
                     new Stats.Progress(
                             topValues(EventTypes.XP, who, limit),
                             topValues(EventTypes.LEVEL, who, Integer.MAX_VALUE).stream().mapToLong(CountEntry::amount).sum(),
-                            advancements(who, limit)));
+                            advancements(who, limit)),
+                    player == null ? null : client(player.toString()));
         });
     }
 
@@ -747,6 +798,78 @@ public final class SqliteDataStore implements DataStore {
                 .map(e -> new CountEntry(e.getKey(), Math.round(e.getValue())))
                 .sorted((a, b) -> Long.compare(b.amount(), a.amount()))
                 .toList();
+    }
+
+    @Override
+    public CompletableFuture<ServerStats> getServerStats(long since, PlayerFilter filter) {
+        return query(() -> {
+            List<ServerStats.Hour> hours = new ArrayList<>();
+            try (PreparedStatement ps = prepare("SELECT (created_at / 3600000) * 3600000 AS hour, AVG(tps), MIN(tps), "
+                    + "AVG(mspt), MAX(players_online) FROM server_samples WHERE created_at >= ? GROUP BY hour ORDER BY hour", since);
+                 ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    hours.add(new ServerStats.Hour(rs.getLong(1), round2(rs.getDouble(2)), round2(rs.getDouble(3)),
+                            round2(rs.getDouble(4)), rs.getInt(5)));
+                }
+            }
+            // Per meting de toestand van de overworld; elke meting telt voor interval_ms
+            String overworld = "FROM server_samples s, json_each(s.worlds) w WHERE s.created_at >= ? "
+                    + "AND json_extract(w.value, '$.name') = 'world'";
+            List<CountEntry> weather = counts("SELECT CASE WHEN json_extract(w.value, '$.thunder') THEN 'THUNDER' "
+                    + "WHEN json_extract(w.value, '$.storm') THEN 'RAIN' ELSE 'CLEAR' END AS kind, SUM(s.interval_ms) AS t "
+                    + overworld + " GROUP BY kind ORDER BY t DESC", since);
+            // Nacht volgens Minecraft: van 13000 tot 23000 ticks (dan spawnen er monsters)
+            List<CountEntry> daylight = counts("SELECT CASE WHEN json_extract(w.value, '$.time') % 24000 BETWEEN 13000 AND 22999 "
+                    + "THEN 'NIGHT' ELSE 'DAY' END AS part, SUM(s.interval_ms) AS t " + overworld + " GROUP BY part ORDER BY t DESC", since);
+            ServerStats.Latest latest = null;
+            try (PreparedStatement ps = prepare("SELECT created_at, tps, mspt, players_online FROM server_samples "
+                    + "ORDER BY created_at DESC LIMIT 1"); ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    latest = new ServerStats.Latest(rs.getLong(1), rs.getDouble(2), rs.getDouble(3), rs.getInt(4));
+                }
+            }
+            return new ServerStats(hours, weather, daylight, latest, clients(filter));
+        });
+    }
+
+    /** Per speler de laatste sessie waarvan de client bekend is. */
+    private ServerStats.Clients clients(PlayerFilter filter) throws SQLException {
+        String latest = "FROM sessions s WHERE s.client_protocol IS NOT NULL" + filter.and("s.player_uuid")
+                + " AND s.started_at = (SELECT MAX(started_at) FROM sessions x WHERE x.player_uuid = s.player_uuid"
+                + " AND x.client_protocol IS NOT NULL)";
+        long players = single("SELECT COUNT(*) " + latest);
+        Integer avgPing = null;
+        try (PreparedStatement ps = prepare("SELECT ROUND(AVG(ping_avg_ms)) " + latest + " AND s.ping_avg_ms IS NOT NULL");
+             ResultSet rs = ps.executeQuery()) {
+            if (rs.next()) {
+                int v = rs.getInt(1);
+                if (!rs.wasNull()) avgPing = v;
+            }
+        }
+        String byGroup = " GROUP BY k ORDER BY n DESC";
+        return new ServerStats.Clients(players, avgPing,
+                counts("SELECT COALESCE(s.client_brand, 'unknown') AS k, COUNT(*) AS n " + latest + byGroup),
+                counts("SELECT COALESCE(s.client_version, 'protocol ' || s.client_protocol) AS k, COUNT(*) AS n " + latest + byGroup),
+                counts("SELECT s.client_locale AS k, COUNT(*) AS n " + latest + byGroup),
+                counts("SELECT CASE WHEN s.ping_avg_ms < 50 THEN '<50' WHEN s.ping_avg_ms < 100 THEN '50-100' "
+                        + "WHEN s.ping_avg_ms < 200 THEN '100-200' ELSE '200+' END AS k, COUNT(*) AS n " + latest
+                        + " AND s.ping_avg_ms IS NOT NULL" + byGroup));
+    }
+
+    /** Client van de laatste sessie van één speler waarvan die bekend is. */
+    private Stats.Client client(String player) throws SQLException {
+        try (PreparedStatement ps = prepare("SELECT client_brand, COALESCE(client_version, 'protocol ' || client_protocol), "
+                + "client_locale, ping_avg_ms, started_at FROM sessions WHERE player_uuid = ? AND client_protocol IS NOT NULL "
+                + "ORDER BY started_at DESC LIMIT 1", player); ResultSet rs = ps.executeQuery()) {
+            if (!rs.next()) return null;
+            Integer ping = rs.getInt(4);
+            if (rs.wasNull()) ping = null;
+            return new Stats.Client(rs.getString(1), rs.getString(2), rs.getString(3), ping, rs.getLong(5));
+        }
+    }
+
+    private static double round2(double v) {
+        return Math.round(v * 100) / 100.0;
     }
 
     /** Duur van een sessie; bij een lopende sessie tot de laatste tussenstand. */

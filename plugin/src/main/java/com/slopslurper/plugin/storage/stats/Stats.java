@@ -32,8 +32,13 @@ public record Stats(
         Items items,
         List<CountEntry> interactions,
         long sleeps,
-        Progress progress
+        Progress progress,
+        Client client
 ) {
+
+    /** Client van de laatste sessie (alleen voor één speler); {@code null} als die niet bekend is. */
+    public record Client(String brand, String version, String locale, Integer pingAvgMs, long since) {
+    }
 
     /** {@code broken} in aantal keer, de rest in aantal items. */
     public record Items(List<CountEntry> pickedUp, List<CountEntry> dropped, List<CountEntry> broken) {

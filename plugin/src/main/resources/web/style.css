@@ -452,3 +452,8 @@ tbody tr:last-child td { border-bottom: none; }
     .compare-row .share-bar { grid-column: 1 / -1; grid-row: 2; }
     .bar-row { grid-template-columns: minmax(70px, 110px) 1fr auto; }
 }
+
+/* Korte lijst met gegevens: label links, waarde rechts */
+.facts { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; margin: 0; font-size: 14px; }
+.facts dt { color: var(--muted); }
+.facts dd { margin: 0; overflow-wrap: anywhere; }
