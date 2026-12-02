@@ -1,4 +1,5 @@
 // Het doelenpad: van lege handen naar ijzeren gereedschap en armor, zoals een echte speler.
+// Daarna nog een bed (om 's nachts te slapen) en een vishengel (om te vissen).
 //
 // Elke keer dat een bot hieraan werkt, pakt hij het eerste doel dat nog niet gehaald is. Dat wordt
 // afgeleid uit zijn inventaris. Er hoeft dus niets bewaard te worden: na uitloggen gaat hij verder
@@ -46,19 +47,27 @@ const RECIPES = {
   iron_chestplate: { iron_ingot: 8 },
   iron_leggings: { iron_ingot: 7 },
   iron_boots: { iron_ingot: 4 },
-  shield: { planks: 6, iron_ingot: 1 }
+  shield: { planks: 6, iron_ingot: 1 },
+  fishing_rod: { stick: 3 } // plus 2 string, zie makeRod
 }
 
 // Zelfde begin voor iedereen; daarna verschilt de volgorde per speelstijl.
 const START = ['wooden_pickaxe', 'stone_pickaxe', 'stone_sword', 'stone_axe', 'stone_shovel', 'furnace', 'food', 'coal', 'torch']
 const ARMOR_GOALS = ['iron_chestplate', 'iron_leggings', 'iron_helmet', 'iron_boots']
+// Na ijzer. Een bed (wol van schapen) en een hengel (draad van spinnen of spinnenwebben) geven
+// nieuwe soorten data: slapen en vissen.
+const AFTER_IRON = ['bed', 'fishing_rod']
 const GOALS = {
-  miner: [...START, 'iron_pickaxe', 'iron_sword', ...ARMOR_GOALS, 'shield'],
-  builder: [...START, 'building_stock', 'iron_pickaxe', 'iron_sword', ...ARMOR_GOALS],
-  fighter: [...START, 'iron_sword', 'shield', ...ARMOR_GOALS, 'iron_pickaxe'],
-  explorer: [...START, 'iron_pickaxe', 'iron_boots', 'iron_sword', 'shield', 'iron_helmet', 'iron_chestplate', 'iron_leggings'],
-  lazy: [...START, 'iron_pickaxe', 'iron_sword']
+  miner: [...START, 'iron_pickaxe', 'iron_sword', ...ARMOR_GOALS, 'shield', ...AFTER_IRON],
+  builder: [...START, 'building_stock', 'iron_pickaxe', 'iron_sword', ...ARMOR_GOALS, ...AFTER_IRON],
+  fighter: [...START, 'iron_sword', 'shield', ...ARMOR_GOALS, 'iron_pickaxe', ...AFTER_IRON],
+  explorer: [...START, 'iron_pickaxe', 'iron_boots', 'iron_sword', 'shield', 'iron_helmet', 'iron_chestplate', 'iron_leggings', ...AFTER_IRON],
+  lazy: [...START, 'iron_pickaxe', 'iron_sword', 'fishing_rod', 'bed']
 }
+const WOOL = /^([a-z_]+)_wool$/
+const STRING = /^string$/
+const BED = /_bed$/
+const SLEEP_MAX_MS = 9 * 60_000 // ligt niet langer dan dit in bed (een nacht is 7 minuten)
 
 module.exports = function install (PlayerBot, { withTimeout, isProtected, debug, Timeout, REPLACEABLE }) {
   // Telt als "verwacht" (net als een timeout): de activiteit stopt gewoon en de bot kiest opnieuw.
@@ -74,10 +83,15 @@ module.exports = function install (PlayerBot, { withTimeout, isProtected, debug,
       if (this.defending) throw new Interrupted('wordt aangevallen')
       if (this.deaths !== this.deathsAtStart) throw new Interrupted('doodgegaan')
       if (Date.now() > this.stepDeadline) throw new Interrupted('tijd om')
+      // Een vriend vraagt om af te spreken: na een korte tijd het werk onderbreken.
+      const inv = this.invite
+      if (inv?.meet && inv.until > Date.now() && this.friends.includes(inv.from) &&
+        Date.now() - this.workStartedAt > 15_000) throw new Interrupted('vriend roept')
     },
 
     startWork (ms = STEP_MS) {
       this.deathsAtStart = this.deaths
+      this.workStartedAt = Date.now()
       this.stepDeadline = Date.now() + ms
     },
 
@@ -122,12 +136,20 @@ module.exports = function install (PlayerBot, { withTimeout, isProtected, debug,
         case 'coal': return this.countItems(COAL) >= 4 || this.countItems(/^torch$/) >= 4
         case 'torch': return this.countItems(/^torch$/) >= 4
         case 'building_stock': return this.countItems(COBBLE) >= 64
+        case 'bed': return this.owned().some((it) => BED.test(it.name))
         default: return this.ownsTier(goal)
       }
     },
 
+    // Een doel dat nu niet kan (draad zoeken overdag) wordt even overgeslagen.
     currentGoal () {
-      return GOALS[this.personality].find((g) => !this.goalDone(g)) || null
+      const paused = this.goalPaused || {}
+      return GOALS[this.personality].find((g) => !this.goalDone(g) && !(paused[g] > Date.now())) || null
+    },
+
+    pauseGoal (goal, ms) {
+      this.goalPaused = this.goalPaused || {}
+      this.goalPaused[goal] = Date.now() + ms
     },
 
     // De activiteit zelf.
@@ -169,6 +191,8 @@ module.exports = function install (PlayerBot, { withTimeout, isProtected, debug,
         case 'coal_night': return this.getCoal(this.countItems(COAL) + 8)
         case 'torch': return this.ensure('torch', 8)
         case 'building_stock': return this.ensure('cobblestone', 64)
+        case 'bed': return this.makeBed()
+        case 'fishing_rod': return this.makeRod()
         default:
           await this.ensure(goal, 1)
           await this.wearBest()
@@ -343,6 +367,180 @@ module.exports = function install (PlayerBot, { withTimeout, isProtected, debug,
       }
       if (done) this.log(`smelt ${done}x ${input}`)
       await this.takeStation(furnaceBlock)
+    },
+
+    // ---------- na ijzer: bed en hengel ----------
+
+    // Een bed is 3 wol van dezelfde kleur en 3 planken. Wol komt van schapen.
+    async makeBed () {
+      const colors = {}
+      for (const it of this.bot.inventory.items()) {
+        const m = it.name.match(WOOL)
+        if (m) colors[m[1]] = (colors[m[1]] || 0) + it.count
+      }
+      const color = Object.keys(colors).find((c) => colors[c] >= 3)
+      if (!color) return this.huntFor('sheep', WOOL, 'wol')
+      const planks = 3 + (this.owns('crafting_table') || this.nearBlock('crafting_table', 16) ? 0 : 4)
+      await this.ensurePlanks(planks)
+      const table = await this.station('crafting_table')
+      if (await this.craft(`${color}_bed`, 1, table)) this.log(`maakt een ${color}_bed`)
+      await this.takeStation(table)
+    },
+
+    // Een hengel is 3 stokken en 2 draad. Draad komt van spinnen (vooral 's nachts) of spinnenwebben.
+    async makeRod () {
+      if (this.countItems(STRING) < 2) {
+        const web = this.candidates(/^cobweb$/, 32, false)[0]
+        if (web) {
+          // Met een zwaard levert een spinnenweb draad op, met de hand niets.
+          await this.goto(new goals.GoalLookAtBlock(web, this.bot.world), 25_000)
+          const sword = this.bot.inventory.items().find((it) => /_sword$/.test(it.name))
+          const block = this.bot.blockAt(web)
+          if (sword && block?.name === 'cobweb') {
+            await this.bot.equip(sword, 'hand')
+            await withTimeout(this.bot.dig(block), 10_000, () => this.bot.stopDigging())
+            await this.collectAll(web, 4)
+          }
+          return
+        }
+        if (!this.isNight() && !this.bot.nearestEntity((e) => /spider$/.test(e.name))) {
+          // Overdag zijn er nauwelijks spinnen: eerst iets anders doen.
+          this.pauseGoal('fishing_rod', 3 * 60_000)
+          return
+        }
+        return this.huntFor(/spider$/, STRING, 'draad')
+      }
+      await this.make('fishing_rod')
+    },
+
+    // Jaagt op een dier of mob tot de buit binnen is (één poging per keer).
+    async huntFor (mob, itemRe, what) {
+      const bot = this.bot
+      await this.surface()
+      const matches = (name) => typeof mob === 'string' ? name === mob : mob.test(name)
+      const target = bot.nearestEntity((e) => matches(e.name) && !this.skipBlocks.has(`mob${e.id}`) &&
+        e.position.distanceTo(bot.entity.position) < 64 && Math.abs(e.position.y - bot.entity.position.y) < 20)
+      if (!target) {
+        await this.explore(80)
+        return
+      }
+      debug(this.name, `jaagt op ${target.name} voor ${what}`)
+      const before = this.countItems(itemRe)
+      await this.fight(target)
+      await this.collectAll(bot.entity.position, 8)
+      if (this.countItems(itemRe) === before) this.skipBlocks.set(`mob${target.id}`, Date.now() + 60_000)
+    },
+
+    // 's Nachts: bed neerzetten, slapen tot het dag is, en het bed weer meenemen.
+    async sleepNight () {
+      const bot = this.bot
+      const bed = bot.inventory.items().find((it) => BED.test(it.name))
+      if (!bed || !this.isNight()) return
+      this.sleptOn = bot.time.day
+      const block = await this.placeBed(bed)
+      if (!block) {
+        debug(this.name, 'geen plek voor een bed')
+        return
+      }
+      try {
+        await bot.sleep(block)
+        this.log('gaat slapen')
+        const end = Date.now() + SLEEP_MAX_MS
+        while (this.online && bot.isSleeping && Date.now() < end) await sleep(1000)
+        if (this.online && bot.isSleeping) await bot.wake()
+        if (this.online) this.log('wordt wakker')
+      } catch (err) {
+        // Monsters in de buurt, of net weer dag
+        debug(this.name, 'kan niet slapen:', err.message)
+      } finally {
+        if (this.online) {
+          await sleep(500)
+          const current = bot.blockAt(block.position)
+          if (current && BED.test(current.name)) {
+            try {
+              await withTimeout(bot.dig(current), 5000, () => bot.stopDigging())
+              await this.collectAll(block.position, 4)
+            } catch {}
+          }
+        }
+      }
+    },
+
+    // Een bed is twee blokken lang, in de richting waarin de bot kijkt.
+    async placeBed (item) {
+      const bot = this.bot
+      const feet = bot.entity.position.floored()
+      const free = (p) => REPLACEABLE.has(bot.blockAt(p)?.name) && REPLACEABLE.has(bot.blockAt(p.offset(0, 1, 0))?.name) &&
+        bot.blockAt(p.offset(0, -1, 0))?.boundingBox === 'block' && !isProtected(p)
+      for (const d of SIDES) {
+        const foot = feet.plus(d)
+        const head = foot.plus(d)
+        if (!free(foot) || !free(head)) continue
+        try {
+          await bot.equip(item, 'hand')
+          await bot.lookAt(head.offset(0.5, 0, 0.5), true)
+          await withTimeout(bot.placeBlock(bot.blockAt(foot.offset(0, -1, 0)), new Vec3(0, 1, 0)), 3000)
+        } catch {}
+        await sleep(300)
+        const placed = bot.blockAt(foot)
+        if (placed && BED.test(placed.name)) return placed
+      }
+      return null
+    },
+
+    // Vissen bij open water in de buurt.
+    async fish () {
+      const bot = this.bot
+      if (!this.owns('fishing_rod')) return this.progress()
+      await this.surface()
+      const spot = this.fishingSpot()
+      if (!spot) {
+        await this.explore(80)
+        return
+      }
+      await this.goto(new goals.GoalBlock(spot.stand.x, spot.stand.y, spot.stand.z), 45_000)
+      const rod = bot.inventory.items().find((it) => it.name === 'fishing_rod')
+      if (!rod) return
+      await bot.equip(rod, 'hand')
+      await bot.lookAt(spot.water.offset(0.5, 0.9, 0.5), true)
+      this.log('gaat vissen')
+      const casts = Math.floor(Math.random() * 7) + 4
+      let caught = 0
+      for (let i = 0; i < casts && this.online && !this.defending && !this.freeing; i++) {
+        const before = bot.inventory.items().length + bot.inventory.items().reduce((s, it) => s + it.count, 0)
+        try {
+          await withTimeout(bot.fish(), 60_000, () => bot.activateItem())
+        } catch {
+          break
+        }
+        await sleep(600)
+        if (bot.inventory.items().length + bot.inventory.items().reduce((s, it) => s + it.count, 0) > before) caught++
+        if (Math.random() < 0.3) await bot.look(bot.entity.yaw + (Math.random() - 0.5) * 0.6, bot.entity.pitch, false)
+      }
+      this.log(`klaar met vissen: ${caught} gevangen`)
+      await this.eatIfHungry()
+    },
+
+    // Een droge plek naast water, met minstens 3x3 water ervoor (in een plas van één blok bijt niks).
+    fishingSpot () {
+      const bot = this.bot
+      const water = bot.findBlocks({ matching: bot.registry.blocksByName.water.id, maxDistance: 48, count: 400 })
+        .filter((p) => bot.blockAt(p.offset(0, 1, 0))?.name === 'air')
+        .sort((a, b) => a.distanceTo(bot.entity.position) - b.distanceTo(bot.entity.position))
+      const isWater = (p) => bot.blockAt(p)?.name === 'water'
+      for (const w of water.slice(0, 80)) {
+        for (const d of SIDES) {
+          const ground = w.minus(d)
+          const stand = ground.offset(0, 1, 0)
+          if (bot.blockAt(ground)?.boundingBox !== 'block' || !REPLACEABLE.has(bot.blockAt(stand)?.name) ||
+            !REPLACEABLE.has(bot.blockAt(stand.offset(0, 1, 0))?.name) || isProtected(stand)) continue
+          const ahead = w.plus(d).plus(d)
+          if ([w.plus(d), ahead, ahead.plus(new Vec3(d.z, 0, d.x)), ahead.minus(new Vec3(d.z, 0, d.x))].every(isWater)) {
+            return { stand, water: w.plus(d) }
+          }
+        }
+      }
+      return null
     },
 
     // ---------- werkbank en oven ----------
