@@ -158,6 +158,7 @@ class RunReport {
     this.settings = settings
     this.startedAt = new Date()
     this.bots = []
+    this.pairs = new Map() // 'A + B' -> { ms, friends }
     this.file = path.join(REPORT_DIR, `${stamp(this.startedAt)}.txt`)
   }
 
@@ -165,6 +166,30 @@ class RunReport {
     const stats = new BotStats(name, personality, knownMilestones)
     this.bots.push(stats)
     return stats
+  }
+
+  // Twee bots waren `ms` lang bij elkaar in de buurt.
+  together (a, b, friends, ms) {
+    const key = [a, b].sort().join(' + ')
+    const pair = this.pairs.get(key) || { ms: 0, friends }
+    pair.ms += ms
+    this.pairs.set(key, pair)
+  }
+
+  // Samen gespeeld: per paar, en gemiddeld voor vrienden en de rest. Vrienden horen duidelijk vaker
+  // bij elkaar te zijn; anders zegt "met wie speelt iemand" op het dashboard weinig.
+  togetherLines () {
+    const n = this.bots.length
+    if (n < 2) return []
+    const friendPairs = n === 2 ? 1 : n === 3 ? 3 : n // een kring: elke bot heeft er twee
+    const otherPairs = n * (n - 1) / 2 - friendPairs
+    const pairs = [...this.pairs].sort((x, y) => y[1].ms - x[1].ms)
+    const sum = (f) => pairs.filter(([, p]) => p.friends === f).reduce((s, [, p]) => s + p.ms, 0)
+    const lines = ['', `Samen gespeeld (binnen 32 blokken van elkaar)`]
+    lines.push(`  gemiddeld per paar vrienden: ${formatDuration(sum(true) / friendPairs)}, per ander paar: ` +
+      (otherPairs ? formatDuration(sum(false) / otherPairs) : '-'))
+    for (const [key, p] of pairs) lines.push(`  ${key}${p.friends ? ' (vrienden)' : ''}: ${formatDuration(p.ms)}`)
+    return lines
   }
 
   text (final) {
@@ -186,6 +211,8 @@ class RunReport {
     for (const r of [header, ...rows]) {
       lines.push(r.map((c, i) => i < 2 ? c.padEnd(widths[i]) : c.padStart(widths[i])).join('  '))
     }
+
+    lines.push(...this.togetherLines())
 
     for (const b of this.bots) {
       lines.push('', b.name)

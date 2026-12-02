@@ -5,7 +5,8 @@
 // Elke bot heeft:
 //  - een speelstijl (miner, builder, fighter, explorer, lazy): welke activiteiten hij vaak kiest;
 //  - een speelschema (avondspeler, scholier, ...): wanneer hij online komt (zie schedule.js);
-//  - vrienden: andere bots die hij opzoekt om samen te spelen;
+//  - vrienden: andere bots die hij opzoekt om samen te spelen, ook als ze ver weg zijn (dan
+//    spreken ze boven af); de eerste keer online gaat elke bot een eigen kant op;
 //  - met --homes (experimenteel) een eigen basis: een plek waar hij een huisje met kist bouwt en
 //    steeds naar terugkeert. Die plek wordt bewaard in state/<naam>.json.
 //
@@ -69,12 +70,13 @@ const REPORT_EVERY_MS = 5 * 60_000 // tussenstand, zodat er na een crash ook een
 const report = new RunReport(process.argv.slice(2).join(' '))
 
 // Elke bot krijgt een eigen speelstijl, zodat de data per speler verschilt.
+// fish telt pas als de bot een hengel heeft (anders werkt hij aan zijn doelen).
 const PERSONALITIES = {
-  miner: { progress: 8, build: 0, fight: 1, explore: 1, idle: 1, chat: 1, home: 2, social: 2 },
-  builder: { progress: 6, build: 1, fight: 1, explore: 1, idle: 1, chat: 1, home: 6, social: 2 },
-  fighter: { progress: 6, build: 0, fight: 4, explore: 1, idle: 1, chat: 1, home: 1, social: 2 },
-  explorer: { progress: 5, build: 0, fight: 1, explore: 4, idle: 1, chat: 1, home: 1, social: 2 },
-  lazy: { progress: 3, build: 0, fight: 1, explore: 1, idle: 4, chat: 2, home: 2, social: 3 }
+  miner: { progress: 8, build: 0, fight: 1, explore: 1, idle: 1, chat: 1, home: 2, social: 3, fish: 1 },
+  builder: { progress: 6, build: 1, fight: 1, explore: 1, idle: 1, chat: 1, home: 6, social: 3, fish: 1 },
+  fighter: { progress: 6, build: 0, fight: 4, explore: 1, idle: 1, chat: 1, home: 1, social: 3, fish: 1 },
+  explorer: { progress: 5, build: 0, fight: 1, explore: 4, idle: 1, chat: 1, home: 1, social: 3, fish: 2 },
+  lazy: { progress: 3, build: 0, fight: 1, explore: 1, idle: 4, chat: 2, home: 2, social: 4, fish: 3 }
 }
 const PERSONALITY_NAMES = Object.keys(PERSONALITIES)
 // Huizen bouwen is experimenteel (bots lopen in lastig terrein nog vast), dus standaard uit.
@@ -107,6 +109,11 @@ const CHAT_LINES = [
   'hoi allemaal', 'iemand ijzer gevonden?', 'ik ga even minen', 'mooi weer vandaag',
   'wie bouwt er mee?', 'pas op, het wordt nacht', 'brb', 'gg', 'waar is iedereen?', 'lol'
 ]
+const MEET_LINES = ['{name} kom je naar boven? dan spelen we samen', 'zullen we afspreken {name}?', '{name} ik wacht boven op je']
+const SHARE_LINES = ['hier {name}, wat eten', 'pak maar {name}', 'voor jou {name}']
+const NEAR_RADIUS = 32 // zelfde als nearby-radius in de config van de plugin
+const SPREAD_MIN = 80 // eerste keer online: zo ver van het spawnpunt gaan ze uit elkaar
+const SPREAD_MAX = 140
 const SOCIAL_LINES = ['hey {name}!', 'yo {name}', 'zullen we samen minen {name}?', 'ik kom naar je toe {name}', 'wacht op mij {name}']
 const INVITE_LINES = ['kom je mee {name}?', '{name} kom eens kijken', 'ik ben hier {name}']
 const HOME_LINES = ['terug naar huis', 'even mijn huis afbouwen', 'iemand mijn huis al gezien?', 'mijn kist is bijna vol']
@@ -391,6 +398,7 @@ class PlayerBot {
   // Kiest steeds een volgende activiteit, zolang de bot online is.
   async brain () {
     await sleep(rand(2000, 5000))
+    if (!this.state.spread && !opts.only) await this.spreadOut().catch(() => {})
     while (this.online) {
       // Terugvechten (onHurt) gaat voor; pas daarna weer een eigen activiteit.
       while ((this.defending || this.freeing) && this.online) await sleep(200)
@@ -399,9 +407,14 @@ class PlayerBot {
       // Een uitnodiging van een vriend gaat meestal voor.
       const invite = this.invite
       this.invite = null
-      if (invite && invite.until > Date.now() && invite.from.online && Math.random() < 0.8) activity = 'joinFriend'
+      const accept = invite?.meet && this.friends.includes(invite.from) ? 0.9 : 0.8
+      if (invite && invite.until > Date.now() && invite.from.online && Math.random() < accept) activity = 'joinFriend'
+      if (activity === 'fish' && !this.owns('fishing_rod')) activity = 'progress'
       if (!opts.only || opts.only === 'progress') {
         if (this.deathSpot) activity = 'recover'
+        // Met een bed gaan de meeste bots 's nachts slapen, één keer per nacht.
+        else if (this.isNight() && activity !== 'joinFriend' && this.sleptOn !== this.bot.time.day &&
+          this.hasItem(/_bed$/) && Math.random() < 0.85) activity = 'sleepNight'
         // Zonder armor 's nachts niet rondzwerven, maar ondergronds verder werken.
         else if (this.isNight() && this.armorPieces() < 2 && !['idle', 'chat'].includes(activity)) activity = 'progress'
       }
@@ -685,22 +698,35 @@ class PlayerBot {
 
   // ---------- samen spelen ----------
 
+  onlineBots () {
+    const dim = this.bot.game?.dimension
+    return ALL_BOTS.filter((b) => b !== this && b.online && b.bot?.entity && b.bot.game?.dimension === dim)
+  }
+
+  // Wie te lopen is: redelijk dichtbij en op ongeveer dezelfde hoogte. Iemand diep in een mijn
+  // vindt de pathfinder niet; daarvoor spreken ze boven af (meetUp).
   onlineBuddies () {
-    // Alleen wie redelijk in de buurt is: iemand diep in een mijn vindt de pathfinder niet.
     const me = this.bot.entity.position
-    return ALL_BOTS.filter((b) => b !== this && b.online && b.bot?.entity &&
+    return this.onlineBots().filter((b) =>
       Math.abs(b.bot.entity.position.y - me.y) < 15 && b.bot.entity.position.distanceTo(me) < 150)
   }
 
   // Zoekt een andere bot op (meestal een vriend) en speelt een tijdje met hem samen.
   async social () {
-    const buddies = this.onlineBuddies()
-    if (buddies.length === 0) {
+    const near = this.onlineBuddies()
+    const friends = this.onlineBots().filter((b) => this.friends.includes(b))
+    let buddy
+    if (friends.length && Math.random() < 0.85) buddy = pick(friends)
+    else if (near.length) buddy = pick(near)
+    else if (friends.length) buddy = pick(friends)
+    if (!buddy) {
       await this.idle()
       return
     }
-    const friends = buddies.filter((b) => this.friends.includes(b))
-    const buddy = friends.length > 0 && Math.random() < 0.75 ? pick(friends) : pick(buddies)
+    if (!near.includes(buddy) || buddy.underground() || this.underground()) {
+      await this.meetUp(buddy)
+      return
+    }
     this.log(`zoekt ${buddy.name} op`)
     // Soms nodigt hij de ander uit, die dan ook naar hem toe komt.
     if (Math.random() < 0.5) {
@@ -711,10 +737,70 @@ class PlayerBot {
     else if (this.online) this.log(`kon ${buddy.name} niet bereiken`)
   }
 
+  // Afspreken met een vriend die ver weg of ondergronds is: zelf naar boven, de ander roepen en
+  // wachten. Komt hij niet, dan zelf naar hem toe als hij ook boven is.
+  async meetUp (friend) {
+    await this.surface()
+    if (!this.online || !friend.online) return
+    this.log(`spreekt af met ${friend.name}`)
+    friend.invite = { from: this, until: Date.now() + 4 * 60_000, meet: true }
+    this.bot.chat(fill(pick(MEET_LINES), friend.name))
+    const end = Date.now() + 4 * 60_000
+    while (this.online && friend.online && Date.now() < end) {
+      const other = friend.bot?.entity
+      if (other && other.position.distanceTo(this.bot.entity.position) < 8) {
+        await this.hangOut(friend, rand(120_000, 300_000))
+        return
+      }
+      // Hij komt niet (bezig, of uitnodiging geweigerd) maar is wel boven: zelf gaan.
+      if (Date.now() > end - 3 * 60_000 && friend.comingTo !== this && !friend.underground()) {
+        if (await this.reach(friend)) await this.hangOut(friend, rand(120_000, 300_000))
+        return
+      }
+      await this.lookAround(1)
+      await sleep(rand(2000, 4000))
+    }
+    if (this.online) debug(this.name, `${friend.name} kwam niet`)
+  }
+
   async joinFriend (friend) {
     this.log(`gaat naar ${friend.name} toe`)
     this.bot.chat(pick(['oke ik kom', 'ben onderweg', 'wacht even']))
-    if (await this.reach(friend)) await this.hangOut(friend, rand(60_000, 240_000))
+    this.comingTo = friend
+    try {
+      await this.surface()
+      if (await this.reach(friend)) await this.hangOut(friend, rand(120_000, 300_000))
+    } finally {
+      this.comingTo = null
+    }
+  }
+
+  // De eerste keer online loopt elke bot een eigen kant op, zodat samen zijn niet alleen komt
+  // doordat iedereen bij het spawnpunt begint.
+  async spreadOut () {
+    const bot = this.bot
+    const origin = bot.entity.position
+    const angle = (this.index / Math.max(opts.count, 1)) * Math.PI * 2 + rand(-0.3, 0.3)
+    const dist = rand(SPREAD_MIN, SPREAD_MAX)
+    this.log('gaat zijn eigen kant op')
+    this.startWork(4 * 60_000)
+    await this.walkTo(new Vec3(origin.x + Math.cos(angle) * dist, origin.y, origin.z + Math.sin(angle) * dist), 8, 240_000)
+    this.state.spread = true
+    this.saveState()
+  }
+
+  // Een vriend met weinig eten krijgt wat van het zijne.
+  async share (buddy) {
+    const bot = this.bot
+    if (buddy.foodCount() >= 3 || this.foodCount() < 5) return false
+    const food = bot.inventory.items().find((it) => /^(cooked_|bread$|baked_potato$)/.test(it.name))
+    const other = bot.players[buddy.name]?.entity
+    if (!food || !other) return false
+    await bot.lookAt(other.position.offset(0, 1.2, 0), true)
+    await bot.toss(food.type, null, Math.min(2, food.count))
+    bot.chat(fill(pick(SHARE_LINES), buddy.name))
+    this.log(`geeft eten aan ${buddy.name}`)
+    return true
   }
 
   // Loopt naar een andere bot toe. Zijn positie komt uit de gedeelde lijst, dus dat werkt
@@ -741,6 +827,8 @@ class PlayerBot {
           if (!await this.reach(buddy)) return
           continue
         }
+        // Eten dat een vriend gaf, oprapen
+        if (Math.random() < 0.2) await this.collectDrops()
         if (bot.entity.position.distanceTo(other.position) > 5) {
           bot.pathfinder.setGoal(new goals.GoalFollow(other, 3), true)
           await sleep(2000)
@@ -755,6 +843,8 @@ class PlayerBot {
           await this.mineOneNearby()
         } else if (r < 0.42) {
           bot.chat(pick(CHAT_LINES))
+        } else if (r < 0.47) {
+          if (!await this.share(buddy)) await sleep(1000)
         } else {
           await bot.lookAt(other.position.offset(0, 1.6, 0))
           await sleep(rand(1500, 4000))
@@ -1205,6 +1295,18 @@ async function main () {
   process.on('SIGTERM', shutdown)
   process.on('SIGHUP', shutdown) // venster gesloten
   setInterval(() => { if (!stopping) report.save(false) }, REPORT_EVERY_MS)
+  // Wie is bij wie in de buurt, net als de plugin dat telt (binnen nearby-radius).
+  setInterval(() => {
+    const online = ALL_BOTS.filter((b) => b.online && b.bot?.entity)
+    for (let i = 0; i < online.length; i++) {
+      for (let j = i + 1; j < online.length; j++) {
+        const a = online[i]
+        const b = online[j]
+        if (a.bot.game?.dimension !== b.bot.game?.dimension) continue
+        if (a.bot.entity.position.distanceTo(b.bot.entity.position) <= NEAR_RADIUS) report.together(a.name, b.name, a.friends.includes(b), 5000)
+      }
+    }
+  }, 5000)
 
   for (const b of ALL_BOTS) b.lifecycle()
 }

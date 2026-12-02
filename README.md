@@ -77,7 +77,7 @@ Mac/Linux: `./start-server.sh --bots` en `./start-bots.sh`.
 
 **Meekijken.** De bots hebben zelf geen beeld (headless), maar je kunt als speler meedoen: verbind in Minecraft met `localhost`. Typ in de serverconsole `gamemode spectator <jouw naam>` en `tp <jouw naam> Bot_1`.
 
-**Wat de bots doen.** Elke bot werkt een doelenpad af, van lege handen tot ijzer: hout, houten en stenen gereedschap (ook een schep), oven, vlees jagen en bakken, kolen, fakkels, ijzer mijnen en smelten, en daarna ijzeren gereedschap en armor. Tussendoor doen ze ook andere dingen: rondlopen, mobs aanvallen, vrienden opzoeken, chatten en stilstaan (soms lang genoeg om AFK te worden). Ze leren niet: het pad staat vast in de code.
+**Wat de bots doen.** Elke bot werkt een doelenpad af, van lege handen tot ijzer: hout, houten en stenen gereedschap (ook een schep), oven, vlees jagen en bakken, kolen, fakkels, ijzer mijnen en smelten, daarna ijzeren gereedschap en armor, en ten slotte een bed en een vishengel. Tussendoor doen ze ook andere dingen: rondlopen, mobs aanvallen, vrienden opzoeken, chatten en stilstaan (soms lang genoeg om AFK te worden). Ze leren niet: het pad staat vast in de code.
 
 | Speelstijl | Verschil |
 |---|---|
@@ -89,9 +89,16 @@ Mac/Linux: `./start-server.sh --bots` en `./start-bots.sh`.
 
 Het volgende doel volgt uit wat een bot bij zich heeft. Na uitloggen gaat hij dus verder waar hij was. Gaat hij dood, dan probeert hij één keer zijn spullen op te halen; lukt dat niet, dan begint hij bij een eerdere stap. Wie nog geen armor heeft, werkt 's nachts ondergronds of schuilt in een gat. Erts mijnen ze alleen als het aan lucht grenst, dus niet dwars door steen heen gezien. Mijlpalen staan in de log en in `bots/state/`.
 
+**Na ijzer.** Voor een bed jagen bots op schapen tot ze 3 wol van dezelfde kleur hebben. Voor een hengel hebben ze 2 draad nodig: van een spinnenweb (met een zwaard) of van spinnen. Die zijn er vooral 's nachts, dus overdag doen ze eerst iets anders. Met een bed gaan de meeste bots 's nachts slapen: ze zetten het bed neer, slapen tot het dag is en nemen het weer mee. Met een hengel gaan ze af en toe vissen bij open water; `lazy` en `explorer` het vaakst. Op het dashboard zie je dat terug als slapen, vangsten en de advancement "Sweet Dreams".
+
 **Grind en zand.** Bots graven liever niet onder grind of zand door. Moet het toch, dan blijven ze staan tot alles is nagevallen en weggehakt. Komt hun hoofd toch in een blok, dan hakken ze zich eerst vrij.
 
-**Samen spelen.** Elke bot heeft twee vrienden (de bots naast hem: `Bot_2` is bevriend met `Bot_1` en `Bot_3`). Bots zoeken elkaar op als ze in de buurt en op ongeveer dezelfde hoogte zijn, nodigen elkaar uit en blijven dan een paar minuten bij elkaar: achter elkaar aan lopen, samen minen en samen mobs aanvallen. Dat zie je op het dashboard terug bij "met wie speelt iemand". Omdat ze vaak ondergronds zitten, gebeurt dit nog weinig.
+**Samen spelen.** Elke bot heeft twee vrienden (de bots naast hem: `Bot_2` is bevriend met `Bot_1` en `Bot_3`). De eerste keer online loopt elke bot een eigen kant op (80 tot 140 blokken), zodat samen zijn niet alleen komt doordat iedereen bij het spawnpunt begint. Daarna zoeken ze elkaar op, meestal een vriend:
+- Is die in de buurt en op dezelfde hoogte, dan lopen ze naar elkaar toe.
+- Is die ver weg of ondergronds, dan spreken ze af: de bot gaat naar boven en roept zijn vriend. Die onderbreekt zijn werk, komt ook naar boven en loopt naar hem toe.
+- Samen lopen ze achter elkaar aan, minen ze, vallen ze mobs aan en geeft een bot met genoeg eten zijn vriend wat als die bijna niets meer heeft.
+
+Dat zie je op het dashboard terug bij "met wie speelt iemand". Het rapport na elke run laat per paar zien hoe lang ze binnen 32 blokken van elkaar waren, en of vrienden vaker samen zijn dan de rest.
 
 **Speelschema's (`-Schedule`).** Standaard spelen alle bots meteen, wat handig is om te testen. Met `-Schedule` heeft elke bot een eigen ritme en speelt hij alleen op zijn eigen tijden:
 
