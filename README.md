@@ -310,4 +310,5 @@ Daarna herstart je de server. In de console zie je welke trackers aan staan: `Tr
 
 - Commit alleen in `plugin/` (en scripts of docs als dat nodig is).
 - Wijzig `server-template/` alleen als het team een nieuwe basiswereld of andere serverconfig wil. Doe dat dan bewust in een aparte commit.
+- Een nieuw `.sh`-script moet in git uitvoerbaar zijn, anders krijgt iemand op Linux of Mac "Permission denied". Op Windows zet git dat niet vanzelf, dus doe dan na `git add`: `git update-index --chmod=+x jouw-script.sh`. Controleren kan met `git ls-files -s *.sh`: daar hoort `100755` te staan. De `.ps1`-scripts hebben dit niet nodig.
 - `eula.txt` staat op `true`. Daarmee is de [Minecraft EULA](https://aka.ms/MinecraftEULA) geaccepteerd voor deze server.

@@ -203,6 +203,22 @@ function isProtected (pos) {
   return false
 }
 
+// De server staat in online mode (niet gestart met --bots): hij controleert elke naam bij Mojang
+// en kickt de bots, die geen account hebben. Opnieuw proberen heeft dan geen zin.
+function notInBotMode () {
+  const restart = process.platform === 'win32' ? '.\\start-server.ps1 -Bots' : './start-server.sh --bots'
+  console.error([
+    '',
+    'De server laat geen bots toe: hij draait in online mode (zonder botmodus gestart).',
+    'Bots hebben geen Minecraft-account, dus de server weigert ze ("unverified_username").',
+    '',
+    `Oplossing: stop de server (typ "stop" in de serverconsole) en start hem opnieuw met:  ${restart}`,
+    'Start daarna de bots opnieuw.',
+    ''
+  ].join('\n'))
+  process.exit(1)
+}
+
 // Paper weigert verbindingen die binnen 4 s na elkaar van hetzelfde IP komen (connection-throttle).
 let lastConnect = 0
 async function connectSlot () {
@@ -378,6 +394,7 @@ class PlayerBot {
       })
       bot.on('kicked', (reason) => {
         const text = typeof reason === 'string' ? reason : JSON.stringify(reason)
+        if (text.includes('unverified_username')) notInBotMode()
         this.log('gekickt:', text)
         this.stats.kicks.push(text)
       })
