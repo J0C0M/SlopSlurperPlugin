@@ -849,6 +849,112 @@
         return { world, load, draw, get ready() { return settings != null; } };
     }
 
+    const MAX_SUGGESTIONS = 8;
+
+    /**
+     * Zoekveld voor een speler, met suggesties terwijl je typt (combobox volgens WAI-ARIA).
+     * Leeg = iedereen. onChoose krijgt de uuid, of "" voor iedereen.
+     */
+    function playerSearch(onChoose) {
+        let players = [];
+        let chosen = "";
+        let matches = [];
+        let active = -1;
+
+        const listId = "player-suggestions";
+        const input = h("input", {
+            type: "search", class: "player-search", role: "combobox", autocomplete: "off", spellcheck: "false",
+            placeholder: "Alle spelers", "aria-label": "Speler zoeken",
+            "aria-autocomplete": "list", "aria-expanded": "false", "aria-controls": listId,
+        });
+        const list = h("ul", { id: listId, class: "suggestions", role: "listbox", "aria-label": "Spelers", hidden: "" });
+        const message = h("p", { class: "search-message", "aria-live": "polite" });
+
+        const nameOf = uuid => players.find(p => p.uuid === uuid)?.name ?? "";
+
+        /** Namen die met de zoektekst beginnen eerst, daarna de rest die hem bevat. */
+        function search(text) {
+            const q = text.trim().toLowerCase();
+            const starts = p => p.name.toLowerCase().startsWith(q);
+            return players.filter(p => p.name.toLowerCase().includes(q))
+                .sort((a, b) => (starts(b) - starts(a)) || a.name.localeCompare(b.name, "nl"))
+                .slice(0, MAX_SUGGESTIONS);
+        }
+
+        function open(text) {
+            matches = text.trim() ? search(text) : players.slice(0, MAX_SUGGESTIONS);
+            active = -1;
+            list.replaceChildren(...matches.map((p, i) => h("li", {
+                id: `${listId}-${i}`, role: "option", "aria-selected": "false",
+                // mousedown i.p.v. click: anders sluit blur de lijst eerst
+                onmousedown: e => { e.preventDefault(); choose(p); },
+            }, avatar(p.name), p.name, p.bot ? h("span", { class: "bot-tag" }, "bot") : null)));
+            list.hidden = !matches.length;
+            input.setAttribute("aria-expanded", String(!list.hidden));
+            input.removeAttribute("aria-activedescendant");
+            message.textContent = text.trim() && !matches.length ? `Geen speler gevonden voor “${text.trim()}”.` : "";
+        }
+
+        function close() {
+            list.hidden = true;
+            input.setAttribute("aria-expanded", "false");
+            input.removeAttribute("aria-activedescendant");
+        }
+
+        function highlight(index) {
+            active = (index + matches.length) % matches.length;
+            [...list.children].forEach((li, i) => li.setAttribute("aria-selected", String(i === active)));
+            input.setAttribute("aria-activedescendant", `${listId}-${active}`);
+            list.children[active].scrollIntoView({ block: "nearest" });
+        }
+
+        function choose(p) {
+            input.value = p ? p.name : "";
+            message.textContent = "";
+            close();
+            if ((p?.uuid ?? "") !== chosen) {
+                chosen = p?.uuid ?? "";
+                onChoose(chosen);
+            }
+        }
+
+        input.addEventListener("input", () => {
+            if (!input.value.trim()) choose(null); // leeggemaakt (ook met het kruisje): weer iedereen
+            open(input.value);
+        });
+        input.addEventListener("focus", () => open(input.value === nameOf(chosen) ? "" : input.value));
+        input.addEventListener("blur", () => {
+            close();
+            // Half getypt en niet gekozen: terug naar wat er echt gefilterd wordt
+            input.value = nameOf(chosen);
+            message.textContent = "";
+        });
+        input.addEventListener("keydown", e => {
+            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                e.preventDefault();
+                if (list.hidden) open(input.value);
+                if (matches.length) highlight(active + (e.key === "ArrowDown" ? 1 : -1));
+            } else if (e.key === "Enter") {
+                e.preventDefault();
+                // Enter zonder selectie kiest de beste suggestie
+                if (matches.length) choose(matches[Math.max(active, 0)]);
+            } else if (e.key === "Escape" && !list.hidden) {
+                e.preventDefault();
+                close();
+            }
+        });
+
+        return {
+            element: h("div", { class: "search-box" }, input, list, message),
+            /** Nieuwe spelerslijst (bij elke verversing); wie aan het typen is, merkt er niks van. */
+            setPlayers(all, uuid) {
+                players = [...all].sort((a, b) => a.name.localeCompare(b.name, "nl"));
+                chosen = uuid;
+                if (document.activeElement !== input) input.value = nameOf(uuid);
+            },
+        };
+    }
+
     async function renderHeatmap(worldParam, playerParam) {
         let world = worldParam ? decodeURIComponent(worldParam) : "world";
         let player = playerParam ?? "";
@@ -863,7 +969,7 @@
         const mapHint = h("p", { class: "hint heat-hint", hidden: "" },
             "Geen kaart van deze wereld. Die komt van BlueMap: controleer of de plugin draait en de wereld gerenderd is (zie README).");
         const worldSelect = h("select", { onchange: () => { world = worldSelect.value; choose(); } });
-        const playerSelect = h("select", { onchange: () => { player = playerSelect.value; choose(); } });
+        const playerBox = playerSearch(uuid => { player = uuid; choose(); });
         const canvas = h("canvas", { class: "heat-canvas", role: "img" });
         const tip = h("div", { class: "heat-tip", hidden: "" });
         const none = h("div", { class: "heat-none", hidden: "" }, "Nog geen posities voor deze keuze.");
@@ -907,10 +1013,7 @@
             cells = data || [];
             const worlds = new Set(["world", "world_nether", "world_the_end", world, ...cells.map(c => c.world)]);
             if (document.activeElement !== worldSelect) fillSelect(worldSelect, [...worlds].map(w => [w, prettyWorld(w)]), world);
-            if (document.activeElement !== playerSelect) {
-                fillSelect(playerSelect, [["", "Alle getoonde spelers"],
-                    ...(players || []).filter(p => inFilter(p) || p.uuid === player).map(p => [p.uuid, p.name])], player);
-            }
+            playerBox.setPlayers((players || []).filter(p => inFilter(p) || p.uuid === player), player);
             shown = cells.filter(c => c.world === world).sort((a, b) => a.timeMs - b.timeMs);
             none.hidden = shown.length > 0;
             const best = shown.slice(-10).reverse();
@@ -1046,7 +1149,7 @@
                 h("div", { class: "legend" }, "kort", h("span", { class: "legend-bar", "aria-hidden": "true" }), "lang")),
             h("div", { class: "heat-controls" },
                 h("label", {}, "Wereld ", worldSelect),
-                h("label", {}, "Speler ", playerSelect),
+                h("div", { class: "player-filter" }, h("span", { "aria-hidden": "true" }, "Speler"), playerBox.element),
                 h("label", {}, mapToggle, " Kaart tonen"),
                 h("div", { class: "heat-zoom" },
                     zoomButton("Uitzoomen", "−", () => zoom(1 / 1.5)),
