@@ -568,8 +568,7 @@
             blocksPerDayBlock(stats),
             bars("Meest gebroken blokken", overview.topBlocks),
             bars("Meest geplaatste blokken", overview.topPlaced),
-            usedBlock(stats),
-            ...farmBlocks(stats)] },
+            usedBlock(stats)] },
         { id: "gevecht", label: "Gevecht", blocks: ({ stats }) => combatBlocks({ stats }) },
         { id: "items", label: "Items", blocks: ({ stats }) => itemBlocks({ stats }) },
         { id: "crafting", label: "Crafting", blocks: ({ stats }) => craftingBlocks({ stats }) },
@@ -772,7 +771,6 @@
             bars("Gereedschap", d.tools),
             usedBlock(stats),
             bars("Gebroken per wereld", d.worlds, prettyWorld),
-            ...farmBlocks(stats),
         ];
     }
 
@@ -830,6 +828,7 @@
             bars("Getemd", tamed),
             bars("Geschoren", sheared),
             bars("Gereden (tijd)", ridden, pretty, duration),
+            ...farmBlocks(stats),
         ];
     }
 
