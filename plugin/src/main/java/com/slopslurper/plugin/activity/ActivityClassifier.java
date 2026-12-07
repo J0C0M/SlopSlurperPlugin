@@ -18,7 +18,7 @@ import java.util.Set;
 public final class ActivityClassifier {
 
     /** Versie van de regels. Hoger = alles opnieuw indelen. */
-    public static final int VERSION = 1;
+    public static final int VERSION = 2; // 2: boeren (FARMING) als eigen activiteit
 
     /** Zo lang AFK binnen een minuut, en de hele minuut telt als AFK. */
     static final long AFK_MS = 30_000;
@@ -93,7 +93,8 @@ public final class ActivityClassifier {
             switch (e.type()) {
                 case "block_break" -> add(score, brokenBlock(sub), n);
                 // Fakkels zet je ook neer tijdens het mijnen; dat is geen bouwen
-                case "block_place" -> add(score, Activity.BUILDING, sub.endsWith("TORCH") ? 0.25 * n : n);
+                case "block_place" -> add(score, CROP_BLOCKS.contains(sub) ? Activity.FARMING : Activity.BUILDING,
+                        sub.endsWith("TORCH") ? 0.25 * n : n);
                 case "mob_kill", "pvp_kill" -> add(score, Activity.COMBAT, 3.0 * n);
                 // Totaal per minuut: telt minder, want de tijd is minder precies (zie TotalsTracker)
                 case "damage_dealt" -> add(score, Activity.COMBAT, 0.5 * n);
@@ -105,6 +106,9 @@ public final class ActivityClassifier {
                     }
                 }
                 case "fish" -> add(score, Activity.FISHING, 4.0 * n);
+                // Oogsten en zaaien wegen zwaarder dan het blok-event dat er ook bij hoort
+                case "harvest", "plant" -> add(score, Activity.FARMING, 2.0 * n);
+                case "fertilize" -> add(score, Activity.FARMING, 1.0 * n);
                 default -> {
                     // Doden, eten, XP, sessies en dergelijke zeggen niets over de bezigheid
                 }
@@ -117,7 +121,14 @@ public final class ActivityClassifier {
         return score;
     }
 
+    /** Gewasblokken: afbreken (ook onrijp) of planten hoort bij boeren, niet bij bouwen. */
+    static final Set<String> CROP_BLOCKS = Set.of("WHEAT", "CARROTS", "POTATOES", "BEETROOTS", "NETHER_WART", "COCOA",
+            "MELON", "PUMPKIN", "MELON_STEM", "PUMPKIN_STEM", "TORCHFLOWER_CROP", "PITCHER_CROP", "SWEET_BERRY_BUSH", "FARMLAND");
+
     static Activity brokenBlock(String block) {
+        if (CROP_BLOCKS.contains(block)) {
+            return Activity.FARMING;
+        }
         if (MINED.contains(block) || block.endsWith("_ORE")) {
             return Activity.MINING;
         }

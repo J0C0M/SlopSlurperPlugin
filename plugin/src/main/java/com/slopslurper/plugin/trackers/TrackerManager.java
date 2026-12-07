@@ -34,6 +34,7 @@ public final class TrackerManager {
             ItemTracker::new,
             ProgressTracker::new,
             PositionTracker::new,
+            CropTracker::new,
             AnimalTracker::new,
             WorldTracker::new,
             TradeTracker::new,

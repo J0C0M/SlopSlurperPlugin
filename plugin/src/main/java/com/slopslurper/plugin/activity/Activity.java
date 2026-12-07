@@ -10,6 +10,7 @@ public enum Activity {
     COMBAT,
     CRAFTING,
     FISHING,
+    FARMING,
     EXPLORING,
     AFK,
     OTHER;

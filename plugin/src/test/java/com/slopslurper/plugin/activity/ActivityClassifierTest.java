@@ -70,6 +70,19 @@ class ActivityClassifierTest {
     }
 
     @Test
+    void harvestingAndSowingIsFarming() {
+        // Zo komt het binnen: het blok-event en het boeren-event van dezelfde actie
+        assertEquals(Activity.FARMING, classify(times("block_break", "WHEAT", 3), times("harvest", "WHEAT", 3),
+                times("block_place", "WHEAT", 3), times("plant", "WHEAT", 3)));
+    }
+
+    @Test
+    void cropBlocksAloneAreFarmingNotBuilding() {
+        // Zonder de boeren-tracker (uit in de config) toch geen "bouwen"
+        assertEquals(Activity.FARMING, classify(times("block_place", "CARROTS", 6), times("block_break", "FARMLAND", 1)));
+    }
+
+    @Test
     void killsBeatAFewBlocks() {
         assertEquals(Activity.COMBAT, classify(times("mob_kill", "ZOMBIE", 2), times("block_break", "DIRT", 3)));
     }

@@ -188,6 +188,7 @@ De plugin slaat spelersdata op in `run/plugins/SlopSlurperPlugin/data.db` (SQLit
 | `items` | Opgepakte en weggegooide items (opgeteld per item), en gereedschap en armor dat kapotgaat. Events `pickup`, `drop` en `item_break`. | `flush-seconds` (60) |
 | `progress` | Verdiende XP per bron (opgeteld), gestegen levels en advancements met de tijd sinds de eerste join. Events `xp`, `level` en `advancement`. | `flush-seconds` (60) |
 | `client` | Per sessie: client (vanilla, Fabric, Lunar, ...), versie, taal en gemiddelde ping. Komt bij de sessie in `sessions` (kolommen `client_*` en `ping_*`); zonder de tracker `sessions` gebeurt er niets. | `ping-seconds` (30) |
+| `farming` | Boeren: alleen rijp geoogst gewas (en meloenen en pompoenen), zaaien en planten (met waarop), en bottenmeel gebruiken. Het gewone blok-event blijft daarnaast bestaan. Events `harvest`, `plant` en `fertilize`. | – |
 | `animals` | Dieren fokken, temmen en scheren (soort), en rijden: waarop (paard, varken, boot, minecart, ...) en hoe lang. Events `breed`, `tame`, `shear` en `ride`. | – |
 | `worlds` | Wisselen van wereld, portalen (nether, end, gateway) en teleports met oorzaak (commando, enderparel, chorusvrucht, ...) en afstand. Afstijgen en uit bed stappen tellen niet. Tijd per wereld komt uit `positions`. Events `world_change`, `portal` en `teleport`. | – |
 | `trading` | Handel met villagers: gekocht item, prijs, emeralds en beroep. En opslag openen: kisten, vaten, shulkerboxen en enderkisten. Events `trade` en `container_open`. | – |
@@ -201,12 +202,12 @@ De plugin slaat spelersdata op in `run/plugins/SlopSlurperPlugin/data.db` (SQLit
 
 **Over posities:** `positions` legt elke `sample-seconds` vast waar iedere online speler is. Elke rij telt als `sample-seconds` speeltijd, dus de som geeft "tijd in biome X" of "tijd met speler Y". "Ondergronds" betekent: geen daglicht en een blok boven je hoofd. Een huis zonder ramen telt dus ook mee. In de Nether en de End is dit leeg. Bij 10 seconden zijn dat 360 rijen per speler per uur.
 
-**Activiteit per minuut:** voor elke minuut dat een speler online is, bepaalt de plugin één bezigheid: mijnen, verzamelen (hout, aarde, zand), bouwen, vechten, crafting, vissen, verkennen, AFK of overig. Dat staat in de tabel `activity_minutes` en is de basis voor "waar besteden spelers hun tijd aan".
+**Activiteit per minuut:** voor elke minuut dat een speler online is, bepaalt de plugin één bezigheid: mijnen, verzamelen (hout, aarde, zand), bouwen, vechten, crafting, vissen, boeren, verkennen, AFK of overig. Dat staat in de tabel `activity_minutes` en is de basis voor "waar besteden spelers hun tijd aan".
 
 - Hoe het werkt: AFK gaat voor (minstens 30 seconden AFK in die minuut). Anders krijgt elke activiteit punten uit de events van die minuut, bijvoorbeeld 1 per gebroken steen, 3 per kill, 4 per vangst en 1 per 40 blokken lopen of varen. De hoogste score wint. Is geen enkele score hoog genoeg, dan is het "overig": online, maar zonder duidelijke bezigheid (rondhangen, chatten, in je inventory). Eén minuut "overig" tussen twee minuten met dezelfde activiteit telt mee als die activiteit, bijvoorbeeld een minuut zonder vangst tijdens het vissen.
 - Wanneer: elke minuut, voor de minuten van een paar minuten geleden. AFK wordt pas na `afk-timeout-seconds` bekend en sommige trackers schrijven pas na `flush-seconds` weg, dus de indeling loopt `afk-timeout-seconds` plus 2 minuten achter. Bij de eerste start wordt alle bestaande data ingedeeld.
 - Regels aanpassen: in `activity/ActivityClassifier`. Verhoog daar `VERSION`, dan wordt bij de volgende start alles opnieuw ingedeeld. De tests staan in `src/test` en draaien mee bij elke build.
-- Grenzen: totalen (schade, gebruikte blokken) hebben geen precieze tijd en tellen daarom minder zwaar. Farmen en handelen komen erbij zodra daar trackers voor zijn.
+- Grenzen: totalen (schade, gebruikte blokken) hebben geen precieze tijd en tellen daarom minder zwaar. Handelen telt nog niet mee. Boeren wel: oogsten, zaaien en bottenmeel, en ook gewasblokken breken of plaatsen tellen als boeren in plaats van bouwen.
 
 **Rapport per serverrun:** stop je de server, dan schrijft de plugin een rapport naar `run/plugins/SlopSlurperPlugin/reports/server_<starttijd>.txt`. Per speler staat erin hoe lang hij online was, hoe die tijd verdeeld is over de activiteiten, een tijdlijn met één teken per minuut, wat er gebeurde (blokken, kills, crafting, vangsten) en wanneer hij doodging, met oorzaak. Bijvoorbeeld:
 

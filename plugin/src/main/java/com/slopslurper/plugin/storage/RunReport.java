@@ -30,13 +30,13 @@ final class RunReport {
     /** Eén teken per activiteit in de tijdlijn. */
     private static final Map<Activity, Character> SYMBOL = new EnumMap<>(Map.of(
             Activity.MINING, 'M', Activity.GATHERING, 'Z', Activity.BUILDING, 'B', Activity.COMBAT, 'V',
-            Activity.CRAFTING, 'C', Activity.FISHING, 'F', Activity.EXPLORING, 'E', Activity.AFK, 'A',
-            Activity.OTHER, '.'));
+            Activity.CRAFTING, 'C', Activity.FISHING, 'F', Activity.FARMING, 'L', Activity.EXPLORING, 'E',
+            Activity.AFK, 'A', Activity.OTHER, '.'));
 
     private static final Map<Activity, String> LABEL = new EnumMap<>(Map.of(
             Activity.MINING, "mijnen", Activity.GATHERING, "verzamelen", Activity.BUILDING, "bouwen",
             Activity.COMBAT, "vechten", Activity.CRAFTING, "crafting", Activity.FISHING, "vissen",
-            Activity.EXPLORING, "verkennen", Activity.AFK, "AFK", Activity.OTHER, "overig"));
+            Activity.FARMING, "boeren", Activity.EXPLORING, "verkennen", Activity.AFK, "AFK", Activity.OTHER, "overig"));
 
     /** Zoveel minuten per regel in de tijdlijn. */
     private static final int LINE_MINUTES = 60;

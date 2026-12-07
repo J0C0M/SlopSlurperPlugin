@@ -294,6 +294,7 @@
         { key: "mining", label: "Mijnen", cls: "act-1" },
         { key: "building", label: "Bouwen", cls: "act-2" },
         { key: "fishing", label: "Vissen", cls: "act-3" },
+        { key: "farming", label: "Boeren", cls: "act-9" },
         { key: "crafting", label: "Crafting", cls: "act-4" },
         { key: "exploring", label: "Verkennen", cls: "act-5" },
         { key: "gathering", label: "Verzamelen", cls: "act-6" },
@@ -567,7 +568,8 @@
             blocksPerDayBlock(stats),
             bars("Meest gebroken blokken", overview.topBlocks),
             bars("Meest geplaatste blokken", overview.topPlaced),
-            usedBlock(stats)] },
+            usedBlock(stats),
+            ...farmBlocks(stats)] },
         { id: "gevecht", label: "Gevecht", blocks: ({ stats }) => combatBlocks({ stats }) },
         { id: "items", label: "Items", blocks: ({ stats }) => itemBlocks({ stats }) },
         { id: "crafting", label: "Crafting", blocks: ({ stats }) => craftingBlocks({ stats }) },
@@ -770,6 +772,7 @@
             bars("Gereedschap", d.tools),
             usedBlock(stats),
             bars("Gebroken per wereld", d.worlds, prettyWorld),
+            ...farmBlocks(stats),
         ];
     }
 
@@ -808,6 +811,15 @@
             bars("Gegeten", stats.health.food),
             bars("Gevangen bij het vissen", stats.catches),
             bars("Opslag geopend", stats.trading.containers),
+        ];
+    }
+
+    function farmBlocks(stats) {
+        const { harvested, planted, fertilized } = stats.farming;
+        return [
+            bars("Geoogst (rijp)", harvested),
+            bars("Gezaaid", planted),
+            bars("Bottenmeel gebruikt op", fertilized),
         ];
     }
 
