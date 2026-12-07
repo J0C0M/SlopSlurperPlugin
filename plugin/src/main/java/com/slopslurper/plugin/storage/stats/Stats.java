@@ -40,8 +40,11 @@ public record Stats(
         Social social
 ) {
 
-    /** @param ridden totale rijtijd per soort (paard, boot, ...), in ms */
-    public record Animals(List<CountEntry> bred, List<CountEntry> tamed, List<CountEntry> ridden) {
+    /**
+     * @param sheared aantal keer geschoren per soort
+     * @param ridden  totale rijtijd per soort (paard, boot, ...), in ms
+     */
+    public record Animals(List<CountEntry> bred, List<CountEntry> tamed, List<CountEntry> sheared, List<CountEntry> ridden) {
     }
 
     /**

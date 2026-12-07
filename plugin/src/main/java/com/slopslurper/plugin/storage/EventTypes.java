@@ -92,6 +92,9 @@ public final class EventTypes {
     /** Speler temt een dier. subtype = soort. */
     public static final String TAME = "tame";
 
+    /** Speler scheert een dier. subtype = soort, value = aantal items (bijv. wol), meta.drop = welk item. */
+    public static final String SHEAR = "shear";
+
     /** Een rit is voorbij. subtype = waarop (HORSE, PIG, OAK_BOAT, MINECART, ...), value = duur in ms. */
     public static final String RIDE = "ride";
 

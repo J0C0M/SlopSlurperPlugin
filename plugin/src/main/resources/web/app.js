@@ -812,10 +812,11 @@
     }
 
     function animalBlocks({ stats }) {
-        const { bred, tamed, ridden } = stats.animals;
+        const { bred, tamed, sheared, ridden } = stats.animals;
         return [
             bars("Gefokt", bred),
             bars("Getemd", tamed),
+            bars("Geschoren", sheared),
             bars("Gereden (tijd)", ridden, pretty, duration),
         ];
     }

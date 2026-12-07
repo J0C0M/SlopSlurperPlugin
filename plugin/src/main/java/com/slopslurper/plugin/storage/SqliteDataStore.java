@@ -673,6 +673,7 @@ public final class SqliteDataStore implements DataStore {
                     new Stats.Animals(
                             topSubtypes(EventTypes.BREED, who, limit),
                             topSubtypes(EventTypes.TAME, who, limit),
+                            topSubtypes(EventTypes.SHEAR, who, limit),
                             topValues(EventTypes.RIDE, who, limit)),
                     new Stats.World(
                             topSubtypes(EventTypes.WORLD_CHANGE, who, limit),
