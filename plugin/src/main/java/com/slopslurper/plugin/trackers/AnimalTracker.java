@@ -12,13 +12,15 @@ import org.bukkit.event.entity.EntityMountEvent;
 import org.bukkit.event.entity.EntityTameEvent;
 import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.event.player.PlayerShearEntityEvent;
+import org.bukkit.inventory.ItemStack;
 
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 
 /**
- * Dieren: fokken, temmen en rijden. Een rit wordt opgeslagen als hij eindigt (afstijgen, uitloggen
+ * Dieren: fokken, temmen, scheren en rijden. Een rit wordt opgeslagen als hij eindigt (afstijgen, uitloggen
  * of doodgaan), met de duur in {@code value}. Boten en minecarts tellen ook als rit.
  */
 public final class AnimalTracker extends EventTracker {
@@ -35,7 +37,7 @@ public final class AnimalTracker extends EventTracker {
 
     @Override
     public String description() {
-        return "fokken, temmen en rijden";
+        return "fokken, temmen, scheren en rijden";
     }
 
     @Override
@@ -68,6 +70,19 @@ public final class AnimalTracker extends EventTracker {
         record(GameEvent.of(EventTypes.TAME, player)
                 .subtype(event.getEntity().getType())
                 .at(event.getEntity().getLocation())
+                .build());
+    }
+
+    /** Schaap, mooshroom, sneeuwgolem, ...: met een schaar iets van een dier halen zonder het te doden. */
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onShear(PlayerShearEntityEvent event) {
+        int amount = event.getDrops().stream().mapToInt(ItemStack::getAmount).sum();
+        record(GameEvent.of(EventTypes.SHEAR, event.getPlayer())
+                .subtype(event.getEntity().getType())
+                .at(event.getEntity().getLocation())
+                .item(event.getItem().getType())
+                .value(amount)
+                .meta("drop", event.getDrops().isEmpty() ? null : event.getDrops().get(0).getType())
                 .build());
     }
 
