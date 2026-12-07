@@ -887,13 +887,30 @@
             bars("Ondergronds of bovengronds", depth, asIs, duration),
             bars("Onderweg", places.vehicles, pretty, duration),
             ...travelBlocks(stats),
-            { title: "Op de kaart", content: h("a", { href: `#/heatmap/world/${player.uuid}` }, "Bekijk de heatmap van deze speler →") },
+            { title: "Op de kaart", content: h("a", { href: `#/kaart/tijd/world/${player.uuid}` }, "Bekijk op de kaart waar deze speler zijn tijd doorbrengt →") },
         ];
     }
 
     // ---------- Heatmap: waar spelers hun tijd doorbrengen ----------
 
-    const HEAT_ROUTE = /^#\/heatmap(?:\/([^/]+))?(?:\/([0-9a-fA-F-]{36}))?$/;
+    // De kaartpagina heeft twee weergaven: gebroken blokken in 3D (BlueMap) en tijd per chunk in 2D.
+    const HEAT_ROUTE = /^#\/kaart\/tijd(?:\/([^/]+))?(?:\/([0-9a-fA-F-]{36}))?$/;
+    const OLD_HEAT_ROUTE = /^#\/heatmap(\/.*)?$/; // oude links en bladwijzers
+
+    /** Wissel tussen de twee weergaven van de kaart. */
+    function mapViews(active) {
+        const views = [
+            { id: "blokken", href: "#/kaart", label: "Gebroken blokken (3D)" },
+            { id: "tijd", href: "#/kaart/tijd", label: "Tijd per chunk (2D)" },
+        ];
+        return h("nav", { class: "tabs", "aria-label": "Weergave van de kaart" }, views.map(v =>
+            h("a", {
+                href: v.href,
+                class: v.id === active ? "active" : null,
+                "aria-current": v.id === active ? "page" : null,
+                "data-tab": v.id,
+            }, v.label)));
+    }
     const HEAT_STOPS = [[0, 80, 255], [0, 220, 120], [255, 230, 0], [255, 40, 20]]; // zelfde als op de 3D-kaart
     const CHUNK = 16;
 
@@ -1131,7 +1148,7 @@
             h("button", { type: "button", "aria-label": label, title: label, onclick: action }, text);
 
         function choose() {
-            history.replaceState(null, "", `#/heatmap/${encodeURIComponent(world)}${player ? "/" + player : ""}`);
+            history.replaceState(null, "", `#/kaart/tijd/${encodeURIComponent(world)}${player ? "/" + player : ""}`);
             view = null;
             load().catch(showOffline);
         }
@@ -1296,9 +1313,10 @@
         return [
             h("div", { class: "map-head" },
                 h("div", {},
-                    h("h1", {}, "Heatmap"),
+                    h("h1", {}, "3D-kaart"),
                     h("p", { class: "subtitle" }, "Waar spelers hun tijd doorbrengen, per chunk (16×16 blokken). Noord is boven.")),
-                h("div", { class: "legend" }, "kort", h("span", { class: "legend-bar", "aria-hidden": "true" }), "lang")),
+                h("div", { class: "legend" }, "kort", h("span", { class: "legend-bar", "aria-hidden": "true" }), "lang"),
+                mapViews("tijd")),
             h("div", { class: "heat-controls" },
                 h("label", {}, "Wereld ", worldSelect),
                 h("div", { class: "player-filter" }, h("span", { "aria-hidden": "true" }, "Speler"), playerBox.element),
@@ -1330,7 +1348,8 @@
             h("div", {},
                 h("h1", {}, "3D-kaart"),
                 h("p", { class: "subtitle" }, "Waar spelers blokken breken, als kolommen op de wereld.")),
-            h("div", { class: "legend" }, "weinig", h("span", { class: "legend-bar", "aria-hidden": "true" }), "veel"));
+            h("div", { class: "legend" }, "weinig", h("span", { class: "legend-bar", "aria-hidden": "true" }), "veel"),
+            mapViews("blokken"));
 
         if (!config || !config.blueMapEnabled) {
             return [h("div", { class: "map-page" }, head, h("div", { class: "card" }, empty("BlueMap staat niet aan",
@@ -1350,10 +1369,11 @@
     // ---------- Router + verversen ----------
 
     let renderId = 0;
-    const isMapRoute = () => location.hash === "#/kaart";
+    /** De 3D-weergave (BlueMap); de 2D-weergave is HEAT_ROUTE. */
+    const isMapRoute = () => location.hash === "#/kaart" || location.hash === "#/kaart/blokken";
 
     function updateNav() {
-        const active = isMapRoute() ? "map" : HEAT_ROUTE.test(location.hash) ? "heatmap" : "overview";
+        const active = isMapRoute() || HEAT_ROUTE.test(location.hash) ? "map" : "overview";
         document.querySelectorAll("[data-nav]").forEach(a => {
             a.classList.toggle("active", a.dataset.nav === active);
             if (a.dataset.nav === active) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
@@ -1366,10 +1386,13 @@
 
     /** Wat dezelfde pagina is, ook met een ander tabblad. */
     function pageKey(hash) {
+        if (hash === "#/kaart" || HEAT_ROUTE.test(hash)) return "map"; // 3D en 2D: twee weergaven van één pagina
         return hash.match(PLAYER_ROUTE)?.[1] ?? (OVERVIEW_ROUTE.test(hash) ? "overview" : null);
     }
 
     async function render(useCache = false) {
+        const old = location.hash.match(OLD_HEAT_ROUTE);
+        if (old) history.replaceState(null, "", `#/kaart/tijd${old[1] ?? ""}`);
         const id = ++renderId;
         updateNav();
         const match = location.hash.match(PLAYER_ROUTE);
@@ -1401,7 +1424,7 @@
             localStorage.setItem(FILTER_KEY, filter.value);
         } catch { /* geen opslag: keuze geldt alleen nu */ }
         const heat = location.hash.match(HEAT_ROUTE);
-        if (heat?.[2]) history.replaceState(null, "", `#/heatmap/${heat[1]}`); // gekozen speler past misschien niet
+        if (heat?.[2]) history.replaceState(null, "", `#/kaart/tijd/${heat[1]}`); // gekozen speler past misschien niet
         render();
     });
 

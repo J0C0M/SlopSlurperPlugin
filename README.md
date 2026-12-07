@@ -232,7 +232,7 @@ Wil je een test beginnen met lege data, bijvoorbeeld voor bots die je hebt aange
   - **Overzicht:** kerncijfers van de hele server, met tabbladen Spelers, Activiteit (speeltijd per dag, AFK, afstand), Blokken, Gevecht (ook de laatste doden met plek), Items, Crafting, Voortgang (XP en advancements), Dieren, Wereld (portalen en teleports), Sociaal (chat, commando's, handel en wie samen speelt) en Server (TPS, spelers online, weer, dag of nacht, en welke clients, talen en ping spelers hebben).
   - **Tijdsbesteding** (overzicht en per speler): waar de tijd naartoe gaat (mijnen, bouwen, verkennen, AFK, ...), op welk uur van de dag, per dag, en op het overzicht alle spelers naast elkaar. Komt uit de indeling per minuut hieronder; elke activiteit heeft een vaste kleur, gekozen zodat ook kleurenblinden de buren in een stapel uit elkaar houden. Onder de grafiek per dag staat dezelfde data als tabel.
   - **Per speler:** verdeeld over de tabbladen Activiteit, Tijdsbesteding, Blokken, Gevecht, Items, Crafting, Voortgang, Dieren, Sociaal en Locaties: speeltijd en AFK, de laatste sessies, activiteit per dag en per uur, blokken, gereedschap, gedode mobs en spelers, doodsoorzaken, schade, genezing, eten, crafting, smelten, enchanten, aambeeld, brouwen, en uit de posities: tijd per wereld en biome, ondergronds of bovengronds, tijd in voertuigen en met wie de speler het meest speelt, plus zijn client, taal en ping (Activiteit).
-  - **Heatmap:** waar spelers hun tijd doorbrengen, per wereld en voor iedereen of één speler. Je kunt zoomen (scrollen of knoppen) en slepen. Op de achtergrond staat een platte kaart van de wereld, als BlueMap geïnstalleerd is en de wereld gerenderd heeft; anders zie je alleen het raster.
+  - **3D-kaart:** één pagina met twee weergaven, te kiezen met de tabbladen bovenaan. **Gebroken blokken (3D)** is de BlueMap-kaart (zie hieronder). **Tijd per chunk (2D)** laat zien waar spelers hun tijd doorbrengen, per wereld en voor iedereen of één speler. Je kunt zoomen (scrollen of knoppen) en slepen. Op de achtergrond staat een platte kaart van de wereld, als BlueMap geïnstalleerd is en de wereld gerenderd heeft; anders zie je alleen het raster.
   - **Toon:** bovenaan kies je echte spelers (standaard), bots of iedereen (zie [Testbots](#testbots)). Je browser onthoudt de keuze.
   - De pagina ververst elke 10 seconden.
 
@@ -240,7 +240,7 @@ Het dashboard is standaard alleen bereikbaar vanaf je eigen pc. De poort en het 
 
 ### 3D-kaart (BlueMap)
 
-Op de dashboardpagina **3D-kaart** zie je de wereld in 3D, met een heatmap van waar blokken gebroken zijn. Elke chunk is een gekleurde kolom, van blauw (weinig) naar rood (veel). De kaart komt van [BlueMap](https://bluemap.bluecolored.de/).
+Op de dashboardpagina **3D-kaart**, weergave **Gebroken blokken (3D)**, zie je de wereld in 3D, met een heatmap van waar blokken gebroken zijn. Elke chunk is een gekleurde kolom, van blauw (weinig) naar rood (veel). De kaart komt van [BlueMap](https://bluemap.bluecolored.de/).
 
 - Het startscript downloadt **BlueMap 5.16** eenmalig naar `run/plugins/`. Dat is de laatste versie die 1.21.11 ondersteunt. De download wordt gecontroleerd met een checksum.
 - **Eenmalig zelf doen:** BlueMap moet de textures van Minecraft downloaden. Daarvoor moet je zelf akkoord gaan met de [Minecraft EULA](https://aka.ms/MinecraftEULA):
