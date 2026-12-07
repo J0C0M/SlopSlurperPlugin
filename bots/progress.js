@@ -1,5 +1,6 @@
 // Het doelenpad: van lege handen naar ijzeren gereedschap en armor, zoals een echte speler.
-// Daarna nog een bed (om 's nachts te slapen) en een vishengel (om te vissen).
+// Daarna nog een schaar (wol scheren), een bed (om 's nachts te slapen), een vishengel (om te
+// vissen) en een schoffel (voor een eigen akker, zie farm). Met eten op zak fokken ze ook dieren.
 //
 // Elke keer dat een bot hieraan werkt, pakt hij het eerste doel dat nog niet gehaald is. Dat wordt
 // afgeleid uit zijn inventaris. Er hoeft dus niets bewaard te worden: na uitloggen gaat hij verder
@@ -18,7 +19,7 @@ const RAW_MEAT = /^(beef|porkchop|mutton|chicken|rabbit)$/
 const COOKED_MEAT = /^cooked_(beef|porkchop|mutton|chicken|rabbit)$/
 const BAD_FOOD = /rotten_flesh|spider_eye|poisonous|pufferfish|suspicious|chorus|^chicken$/
 const ANIMALS = new Set(['cow', 'pig', 'sheep', 'chicken', 'rabbit'])
-const JUNK = /^(dirt|grass_block|gravel|sand|granite|diorite|andesite|tuff|cobbled_deepslate|calcite|rotten_flesh|spider_eye|.*_seeds|.*_sapling|leaf_litter|bone|string|feather)$/
+const JUNK = /^(dirt|grass_block|gravel|sand|granite|diorite|andesite|tuff|cobbled_deepslate|calcite|rotten_flesh|spider_eye|.*_sapling|leaf_litter|string|feather)$/
 const ARMOR = { helmet: 'head', chestplate: 'torso', leggings: 'legs', boots: 'feet' }
 const TIERS = ['wooden', 'stone', 'copper', 'golden', 'iron', 'diamond', 'netherite']
 const SIDES = [new Vec3(1, 0, 0), new Vec3(-1, 0, 0), new Vec3(0, 0, 1), new Vec3(0, 0, -1)]
@@ -48,7 +49,9 @@ const RECIPES = {
   iron_leggings: { iron_ingot: 7 },
   iron_boots: { iron_ingot: 4 },
   shield: { planks: 6, iron_ingot: 1 },
-  fishing_rod: { stick: 3 } // plus 2 string, zie makeRod
+  fishing_rod: { stick: 3 }, // plus 2 string, zie makeRod
+  shears: { iron_ingot: 2, table: false },
+  stone_hoe: { cobblestone: 2, stick: 2 }
 }
 
 // Zelfde begin voor iedereen; daarna verschilt de volgorde per speelstijl.
@@ -56,17 +59,40 @@ const START = ['wooden_pickaxe', 'stone_pickaxe', 'stone_sword', 'stone_axe', 's
 const ARMOR_GOALS = ['iron_chestplate', 'iron_leggings', 'iron_helmet', 'iron_boots']
 // Na ijzer. Een bed (wol van schapen) en een hengel (draad van spinnen of spinnenwebben) geven
 // nieuwe soorten data: slapen en vissen.
-const AFTER_IRON = ['bed', 'fishing_rod']
+const AFTER_IRON = ['shears', 'bed', 'fishing_rod', 'stone_hoe']
 const GOALS = {
   miner: [...START, 'iron_pickaxe', 'iron_sword', ...ARMOR_GOALS, 'shield', ...AFTER_IRON],
   builder: [...START, 'building_stock', 'iron_pickaxe', 'iron_sword', ...ARMOR_GOALS, ...AFTER_IRON],
   fighter: [...START, 'iron_sword', 'shield', ...ARMOR_GOALS, 'iron_pickaxe', ...AFTER_IRON],
   explorer: [...START, 'iron_pickaxe', 'iron_boots', 'iron_sword', 'shield', 'iron_helmet', 'iron_chestplate', 'iron_leggings', ...AFTER_IRON],
-  lazy: [...START, 'iron_pickaxe', 'iron_sword', 'fishing_rod', 'bed']
+  lazy: [...START, 'iron_pickaxe', 'iron_sword', 'fishing_rod', 'stone_hoe', 'shears', 'bed']
 }
 const WOOL = /^([a-z_]+)_wool$/
 const STRING = /^string$/
 const BED = /_bed$/
+// Akker: zaad (item) -> gewas (blok) en de leeftijd waarop het rijp is.
+const CROPS = {
+  wheat_seeds: { block: 'wheat', ripe: 7 },
+  carrot: { block: 'carrots', ripe: 7 },
+  potato: { block: 'potatoes', ripe: 7 },
+  beetroot_seeds: { block: 'beetroots', ripe: 3 }
+}
+const CROP_BLOCKS = new Set(Object.values(CROPS).map((c) => c.block))
+const RIPE = Object.fromEntries(Object.values(CROPS).map((c) => [c.block, c.ripe]))
+const FARM_RADIUS = 3 // akker rond een waterblok: tot 4 blokken van water blijft akkerland nat
+const FARM_PLOTS = 12
+const GRASS = /^(short_grass|tall_grass|fern)$/
+// Waarmee je welk dier lokt om te fokken.
+const BREED_FOOD = {
+  cow: /^wheat$/,
+  sheep: /^wheat$/,
+  mooshroom: /^wheat$/,
+  goat: /^wheat$/,
+  pig: /^(carrot|potato|beetroot)$/,
+  chicken: /^(wheat_seeds|beetroot_seeds|melon_seeds|pumpkin_seeds)$/,
+  rabbit: /^(carrot|dandelion)$/
+}
+const BREED_COOLDOWN_MS = 5.5 * 60_000 // na fokken wil een dier 5 minuten niet
 const SLEEP_MAX_MS = 9 * 60_000 // ligt niet langer dan dit in bed (een nacht is 7 minuten)
 
 module.exports = function install (PlayerBot, { withTimeout, isProtected, debug, Timeout, REPLACEABLE }) {
@@ -379,7 +405,7 @@ module.exports = function install (PlayerBot, { withTimeout, isProtected, debug,
         if (m) colors[m[1]] = (colors[m[1]] || 0) + it.count
       }
       const color = Object.keys(colors).find((c) => colors[c] >= 3)
-      if (!color) return this.huntFor('sheep', WOOL, 'wol')
+      if (!color) return this.owns('shears') ? this.shearSheep() : this.huntFor('sheep', WOOL, 'wol')
       const planks = 3 + (this.owns('crafting_table') || this.nearBlock('crafting_table', 16) ? 0 : 4)
       await this.ensurePlanks(planks)
       const table = await this.station('crafting_table')
@@ -411,6 +437,262 @@ module.exports = function install (PlayerBot, { withTimeout, isProtected, debug,
         return this.huntFor(/spider$/, STRING, 'draad')
       }
       await this.make('fishing_rod')
+    },
+
+    // ---------- dieren: scheren en fokken ----------
+
+    // Een schaap scheren in plaats van doden. Een geschoren schaap (zonder wol) slaat hij over.
+    async shearSheep () {
+      const bot = this.bot
+      await this.surface()
+      const sheep = bot.nearestEntity((e) => e.name === 'sheep' && !this.isSheared(e) && !this.skipBlocks.has(`mob${e.id}`) &&
+        e.position.distanceTo(bot.entity.position) < 64 && Math.abs(e.position.y - bot.entity.position.y) < 20)
+      if (!sheep) {
+        await this.explore(80)
+        return
+      }
+      const before = this.countItems(WOOL)
+      await this.goto(new goals.GoalFollow(sheep, 1.5), 30_000).catch(() => this.guard())
+      const shears = bot.inventory.items().find((it) => it.name === 'shears')
+      if (!shears || !sheep.isValid || sheep.position.distanceTo(bot.entity.position) > 4) return
+      await bot.equip(shears, 'hand')
+      await bot.lookAt(sheep.position.offset(0, sheep.height * 0.7, 0), true)
+      await bot.activateEntity(sheep)
+      await this.collectAll(sheep.position, 6)
+      if (this.countItems(WOOL) > before) this.log('scheert een schaap')
+      else this.skipBlocks.set(`mob${sheep.id}`, Date.now() + 5 * 60_000)
+    },
+
+    // Metadata van een schaap: bit 0x10 van het wol-veld = geschoren.
+    isSheared (sheep) {
+      const flags = sheep.metadata?.[17]
+      return typeof flags === 'number' && (flags & 0x10) !== 0
+    },
+
+    // Twee dieren van dezelfde soort voeren, zodat ze een jong krijgen.
+    async breed () {
+      const bot = this.bot
+      await this.surface()
+      this.bredAt = this.bredAt || new Map()
+      const now = Date.now()
+      for (const [kind, food] of Object.entries(BREED_FOOD)) {
+        const item = () => bot.inventory.items().find((it) => food.test(it.name))
+        if (!item() || this.countItems(food) < 2) continue
+        const pair = Object.values(bot.entities)
+          .filter((e) => e.name === kind && !(this.bredAt.get(e.id) > now) && !this.isBaby(e) &&
+            e.position.distanceTo(bot.entity.position) < 32 && Math.abs(e.position.y - bot.entity.position.y) < 6)
+          .sort((a, b) => a.position.distanceTo(bot.entity.position) - b.position.distanceTo(bot.entity.position))
+          .slice(0, 2)
+        if (pair.length < 2) continue
+        this.log(`gaat ${kind}s fokken`)
+        for (const animal of pair) {
+          this.guard()
+          await this.goto(new goals.GoalFollow(animal, 1.5), 25_000).catch(() => this.guard())
+          if (!animal.isValid || !item()) return
+          await bot.equip(item(), 'hand')
+          await bot.lookAt(animal.position.offset(0, animal.height * 0.7, 0), true)
+          await bot.activateEntity(animal)
+          this.bredAt.set(animal.id, now + BREED_COOLDOWN_MS)
+          await sleep(600)
+        }
+        await this.lookAround(3) // even kijken hoe het jong verschijnt
+        return
+      }
+      // Geen twee dieren in de buurt die hij kan voeren: zaadjes halen (voor kippen) en verder zoeken.
+      debug(this.name, 'geen dieren om te fokken in de buurt')
+      if (this.countItems(/^wheat_seeds$/) < 2) await this.gatherSeeds(3)
+      await this.explore(60)
+    },
+
+    // Metadata van een dier: veld 16 = jong. Jonge dieren kun je niet laten fokken.
+    isBaby (entity) {
+      return entity.metadata?.[16] === true
+    },
+
+    // ---------- akker ----------
+
+    // Een eigen akkertje naast water: omploegen, zaaien, rijp gewas oogsten, bottenmeel gebruiken
+    // en brood of gebakken aardappels maken. De plek staat in state/<naam>.json.
+    async farm () {
+      const bot = this.bot
+      if (!this.owned().some((it) => /_hoe$/.test(it.name))) return this.progress()
+      await this.surface()
+      if (!this.state.farm || !this.farmStillThere()) {
+        const water = this.findFarmSpot()
+        if (!water) {
+          await this.explore(80)
+          return
+        }
+        this.state.farm = { x: water.x, y: water.y, z: water.z }
+        this.saveState()
+        this.log(`legt een akker aan bij ${water.x} ${water.y} ${water.z}`)
+      }
+      const center = new Vec3(this.state.farm.x, this.state.farm.y, this.state.farm.z)
+      if (!await this.walkTo(center, 3, 120_000)) return
+      this.guard()
+      await this.makeBoneMeal()
+      // Graanzaad halen als hij dat niet heeft, ook als hij wel wortels heeft: anders komt er nooit graan
+      if (this.countItems(/^wheat_seeds$/) < 2) await this.gatherSeeds(4)
+      let harvested = 0
+      let planted = 0
+      let boneMealed = 0
+      for (const plot of this.farmPlots(center)) {
+        this.guard()
+        const above = bot.blockAt(plot.offset(0, 1, 0))
+        if (!above) continue
+        if (CROP_BLOCKS.has(above.name)) {
+          const age = above.getProperties().age
+          if (age >= RIPE[above.name]) {
+            if (await this.farmReach(plot)) {
+              await withTimeout(bot.dig(above), 5000, () => bot.stopDigging())
+              harvested++
+              if (await this.plant(plot)) planted++
+            }
+          } else if (this.countItems(/^bone_meal$/) > 0 && Math.random() < 0.5 && await this.farmReach(plot)) {
+            await this.useOn(/^bone_meal$/, above)
+            if ((bot.blockAt(above.position)?.getProperties().age ?? 0) > age) boneMealed++
+          }
+        } else if (REPLACEABLE.has(above.name) && this.hasSeed()) {
+          if (!await this.farmReach(plot)) continue
+          const ground = bot.blockAt(plot)
+          if (/^(dirt|grass_block)$/.test(ground?.name)) await this.useOn(/_hoe$/, ground)
+          if (await this.plant(plot)) planted++
+        }
+      }
+      await this.collectAll(center, FARM_RADIUS + 3)
+      if (harvested || planted || boneMealed) {
+        this.log(`akker: ${harvested} geoogst, ${planted} gezaaid` + (boneMealed ? `, ${boneMealed}x bottenmeel` : ''))
+      }
+      await this.cookFarmFood()
+    },
+
+    farmStillThere () {
+      const f = this.state.farm
+      const b = this.bot.blockAt(new Vec3(f.x, f.y, f.z))
+      return !b || b.name === 'water' // niet geladen telt als "nog daar"
+    },
+
+    // Water aan de oppervlakte met genoeg gras of aarde eromheen op dezelfde hoogte.
+    findFarmSpot () {
+      const bot = this.bot
+      const water = bot.findBlocks({ matching: bot.registry.blocksByName.water.id, maxDistance: 48, count: 300 })
+        .filter((p) => bot.blockAt(p.offset(0, 1, 0))?.name === 'air' && !isProtected(p))
+        .sort((a, b) => a.distanceTo(bot.entity.position) - b.distanceTo(bot.entity.position))
+      return water.find((w) => this.farmPlots(w).length >= 6) || null
+    },
+
+    // Akkerplekken: aarde, gras of akkerland rond het water, met ruimte erboven. Hooguit FARM_PLOTS.
+    farmPlots (water) {
+      const bot = this.bot
+      const plots = []
+      for (let dx = -FARM_RADIUS; dx <= FARM_RADIUS; dx++) {
+        for (let dz = -FARM_RADIUS; dz <= FARM_RADIUS; dz++) {
+          if (!dx && !dz) continue
+          const p = water.offset(dx, 0, dz)
+          const ground = bot.blockAt(p)
+          const above = bot.blockAt(p.offset(0, 1, 0))
+          if (!ground || !above || isProtected(p)) continue
+          if (!/^(dirt|grass_block|farmland)$/.test(ground.name)) continue
+          if (!REPLACEABLE.has(above.name) && !CROP_BLOCKS.has(above.name)) continue
+          plots.push(p)
+        }
+      }
+      return plots.sort((a, b) => a.distanceTo(water) - b.distanceTo(water)).slice(0, FARM_PLOTS)
+    },
+
+    async farmReach (plot) {
+      if (this.bot.entity.position.distanceTo(plot.offset(0.5, 1, 0.5)) < 4) return true
+      try {
+        await this.goto(new goals.GoalNear(plot.x, plot.y + 1, plot.z, 2), 15_000)
+        return true
+      } catch {
+        this.guard()
+        return false
+      }
+    },
+
+    hasSeed () {
+      return this.bot.inventory.items().some((it) => CROPS[it.name])
+    },
+
+    // Het gewas dat er het minst staat, zodat de akker gemengd blijft (wortels vermenigvuldigen
+    // zich anders zo snel dat er nooit graan komt). Eén wortel of aardappel bewaart hij om te eten.
+    async plant (plot) {
+      const bot = this.bot
+      const ground = bot.blockAt(plot)
+      if (ground?.name !== 'farmland' || !REPLACEABLE.has(bot.blockAt(plot.offset(0, 1, 0))?.name)) return false
+      const onFarm = {}
+      for (const p of this.farmPlots(new Vec3(this.state.farm.x, this.state.farm.y, this.state.farm.z))) {
+        const crop = bot.blockAt(p.offset(0, 1, 0))?.name
+        if (CROP_BLOCKS.has(crop)) onFarm[crop] = (onFarm[crop] || 0) + 1
+      }
+      const seed = Object.keys(CROPS)
+        .map((n) => bot.inventory.items().find((it) => it.name === n))
+        .filter((it) => it && (it.name.endsWith('_seeds') || it.count > 1))
+        .sort((a, b) => (onFarm[CROPS[a.name].block] || 0) - (onFarm[CROPS[b.name].block] || 0))[0]
+      if (!seed) return false
+      try {
+        await bot.equip(seed, 'hand')
+        await bot.lookAt(plot.offset(0.5, 1, 0.5), true)
+        await bot.activateBlock(ground, new Vec3(0, 1, 0))
+        await sleep(250)
+        return CROP_BLOCKS.has(bot.blockAt(plot.offset(0, 1, 0))?.name)
+      } catch {
+        return false
+      }
+    },
+
+    // Een item gebruiken op een blok (schoffel op aarde, bottenmeel op een gewas).
+    async useOn (itemRe, block) {
+      const bot = this.bot
+      const item = bot.inventory.items().find((it) => itemRe.test(it.name))
+      if (!item) return
+      try {
+        await bot.equip(item, 'hand')
+        await bot.lookAt(block.position.offset(0.5, 0.9, 0.5), true)
+        await bot.activateBlock(block, new Vec3(0, 1, 0))
+        await sleep(300)
+      } catch {}
+    },
+
+    // Zaadjes komen uit gras (niet altijd). Geeft true als hij er nu heeft.
+    async gatherSeeds (want) {
+      const bot = this.bot
+      for (let i = 0; i < want * 4 && this.countItems(/^wheat_seeds$/) < want; i++) {
+        this.guard()
+        const grass = bot.findBlock({ matching: this.blockIds(GRASS), maxDistance: 24 })
+        if (!grass) break
+        try {
+          await this.goto(new goals.GoalLookAtBlock(grass.position, bot.world), 15_000)
+          await withTimeout(bot.dig(bot.blockAt(grass.position)), 3000, () => bot.stopDigging())
+          await this.collectAll(grass.position, 3)
+        } catch {
+          this.guard()
+          this.skipBlocks.set(grass.position.toString(), Date.now() + 5 * 60_000)
+        }
+      }
+      return this.hasSeed()
+    },
+
+    // Botten (van skeletten) worden bottenmeel: 1 bot is 3 bottenmeel, zonder werkbank.
+    async makeBoneMeal () {
+      for (let i = 0; i < 3 && this.countItems(/^bone$/) > 0 && this.countItems(/^bone_meal$/) < 6; i++) {
+        if (!await this.craft('bone_meal', 1, null)) return
+      }
+    },
+
+    // Graan wordt brood, aardappels gebakken aardappels.
+    async cookFarmFood () {
+      if (this.countItems(/^wheat$/) >= 3 + 2) { // 2 graan bewaren om koeien te fokken
+        const table = await this.station('crafting_table').catch(() => null)
+        if (table) {
+          let made = 0
+          while (this.countItems(/^wheat$/) >= 5 && made < 4 && await this.craft('bread', 1, table)) made++
+          if (made) this.log(`bakt ${made} brood`)
+          await this.takeStation(table)
+        }
+      }
+      if (this.countItems(/^potato$/) >= 4) await this.smelt('potato', this.countItems(/^potato$/) - 2)
     },
 
     // Jaagt op een dier of mob tot de buit binnen is (één poging per keer).
@@ -914,6 +1196,22 @@ module.exports = function install (PlayerBot, { withTimeout, isProtected, debug,
         if (b && b.boundingBox === 'block' && b.diggable && !/leaves|glass|slab|stairs|chest/.test(b.name)) return b
       }
       return null
+    },
+
+    // Vangnet: Mineflayer zwemt niet vanzelf omhoog als de bot stilstaat (vissen, akker). Is zijn
+    // hoofd onder water, dan houdt hij springen ingedrukt tot hij boven is; anders verdrinkt hij.
+    swimUp () {
+      const bot = this.bot
+      const p = bot.entity?.position
+      if (!p || !this.online || bot.health <= 0) return
+      const underwater = /water/.test(bot.blockAt(p.offset(0, 1.62, 0))?.name || '')
+      if (underwater && !bot.getControlState('jump')) {
+        bot.setControlState('jump', true)
+        this.swimming = true
+      } else if (!underwater && this.swimming) {
+        bot.setControlState('jump', false)
+        this.swimming = false
+      }
     },
 
     async freeHead () {
