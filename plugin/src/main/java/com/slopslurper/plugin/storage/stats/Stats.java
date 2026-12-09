@@ -34,11 +34,16 @@ public record Stats(
         long sleeps,
         Progress progress,
         Client client,
+        Farming farming,
         Animals animals,
         World world,
         Trading trading,
         Social social
 ) {
+
+    /** Boeren: rijp geoogst, gezaaid en bottenmeel (aantal keer per gewas of blok). */
+    public record Farming(List<CountEntry> harvested, List<CountEntry> planted, List<CountEntry> fertilized) {
+    }
 
     /**
      * @param sheared aantal keer geschoren per soort

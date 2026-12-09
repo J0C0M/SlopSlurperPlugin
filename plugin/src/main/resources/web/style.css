@@ -18,6 +18,7 @@
     --act-6: #008300;
     --act-7: #6250d6;
     --act-8: #e34948;
+    --act-9: #9a6b2f;
     --act-other: #b9bdb5;
     --bar-track: #e6eae3;
     --danger: #b3261e;
@@ -46,6 +47,7 @@
         --act-6: #0ca30c;
         --act-7: #9085e9;
         --act-8: #e66767;
+        --act-9: #b98a4a;
         --act-other: #565c53;
     --bar-track: #2a3029;
         --danger: #f2b8b5;
@@ -364,6 +366,7 @@ h2 { font-size: 16px; margin: 0 0 14px; }
 .act-6 { background: var(--act-6); }
 .act-7 { background: var(--act-7); }
 .act-8 { background: var(--act-8); }
+.act-9 { background: var(--act-9); }
 .act-other { background: var(--act-other); }
 .series-legend i.act-other { background: var(--act-other); }
 .series-legend i.act-1 { background: var(--act-1); }
@@ -374,6 +377,7 @@ h2 { font-size: 16px; margin: 0 0 14px; }
 .series-legend i.act-6 { background: var(--act-6); }
 .series-legend i.act-7 { background: var(--act-7); }
 .series-legend i.act-8 { background: var(--act-8); }
+.series-legend i.act-9 { background: var(--act-9); }
 
 /* Verdeelbalk per speler: dun, 2px tussenruimte, ronde uiteinden */
 .share-bar { display: flex; gap: 2px; height: 8px; border-radius: 4px; overflow: hidden; min-width: 0; }
