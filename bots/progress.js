@@ -80,6 +80,7 @@ module.exports = function install (PlayerBot, { withTimeout, isProtected, debug,
     guard () {
       if (!this.online) throw new Interrupted('offline')
       if (this.freeing) throw new Interrupted('hoofd in een blok')
+      if (this.surfacing) throw new Interrupted('bijna verdronken')
       if (this.defending) throw new Interrupted('wordt aangevallen')
       if (this.deaths !== this.deathsAtStart) throw new Interrupted('doodgegaan')
       if (Date.now() > this.stepDeadline) throw new Interrupted('tijd om')
