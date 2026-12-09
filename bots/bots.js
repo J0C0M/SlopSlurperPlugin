@@ -107,6 +107,9 @@ const TARGET_MOBS = new Set([
 const HOSTILE = new Set(['zombie', 'skeleton', 'spider', 'creeper', 'husk', 'drowned', 'slime', 'witch', 'cave_spider'])
 const REPLACEABLE = new Set(['air', 'cave_air', 'short_grass', 'tall_grass', 'fern', 'large_fern', 'snow', 'dead_bush'])
 const NOT_GROUND = /(_leaves|_log|water|lava|ice)$/
+// Blokken waar je onder water in zit: wie hier met zijn hoofd in zit, verliest lucht.
+const WATERY = /^(water|bubble_column|kelp|kelp_plant|seagrass|tall_seagrass)$/
+const AIR_LOW = 10 // van 20: met minder lucht dan dit stopt de bot alles en zwemt hij naar boven
 const CHAT_LINES = [
   'hoi allemaal', 'iemand ijzer gevonden?', 'ik ga even minen', 'mooi weer vandaag',
   'wie bouwt er mee?', 'pas op, het wordt nacht', 'brb', 'gg', 'waar is iedereen?', 'lol'
@@ -375,10 +378,13 @@ class PlayerBot {
         this.online = true
         this.defending = false
         this.freeing = false
+        this.surfacing = false
+        this.floating = false
         this.invite = null
         clearInterval(this.headWatch)
         this.headWatch = setInterval(() => {
           this.freeHead()
+          this.watchWater()
           this.swimUp()
         }, 200)
         this.moves = { gentle: this.makeMovements(true), rough: this.makeMovements(false) }
@@ -423,8 +429,10 @@ class PlayerBot {
     if (!this.state.spread && !opts.only) await this.spreadOut().catch(() => {})
     while (this.online) {
       // Terugvechten (onHurt) gaat voor; pas daarna weer een eigen activiteit.
-      while ((this.defending || this.freeing) && this.online) await sleep(200)
+      while ((this.defending || this.freeing || this.surfacing) && this.online) await sleep(200)
       if (!this.online) break
+      // Nooit een activiteit beginnen terwijl hij in het water ligt: eerst naar de kant.
+      if (this.inWater()) await this.getOutOfWater().catch(() => {})
       let activity = opts.only || weightedPick(PERSONALITIES[this.personality])
       // Een uitnodiging van een vriend gaat meestal voor.
       const invite = this.invite
@@ -476,8 +484,13 @@ class PlayerBot {
       moves.digCost = 10
       moves.placeCost = 2
     }
-    // Liever om water heen: zwemmen tegen een oever op lukt de pathfinder slecht.
-    moves.liquidCost = 6
+    // Liever om water heen: zwemmen tegen een oever op lukt de pathfinder slecht, en wie lang
+    // in het water ligt, verdrinkt makkelijk. "rough" mag nog wel zwemmen, anders kan hij nergens over.
+    moves.liquidCost = gentle ? 20 : 6
+    // Niet van grote hoogte het water in springen: daar komt hij vaak niet meer uit.
+    moves.infiniteLiquidDropdownDistance = false
+    // Een stap waarbij zijn hoofd onder water komt, is extra duur. Ondiep water mag gewoon.
+    moves.exclusionAreasStep.push((block) => block.position && WATERY.test(moves.getBlock(block.position, 0, 1, 0).name || '') ? 15 : 0)
     // Huizen (van alle bots) niet afbreken en er niet in bouwen tijdens het lopen.
     moves.exclusionAreasBreak.push((block) => block.position && isProtected(block.position) ? 100 : 0)
     moves.exclusionAreasPlace.push((block) => block.position && isProtected(block.position) ? 100 : 0)
@@ -550,10 +563,14 @@ class PlayerBot {
     const bot = this.bot
     const p = bot.entity.position
     const feet = p.floored()
-    const inWater = bot.blockAt(feet)?.name === 'water'
+    const inWater = this.inWater()
     debug(this.name, `zit vast${inWater ? ' in water' : ''}, maakt zich los bij`, feet.toString())
     let yaw = rand(0, Math.PI * 2)
-    if (goal && Number.isFinite(goal.x) && Number.isFinite(goal.z) && Math.random() < 0.7) {
+    // In het water naar de dichtstbijzijnde kant zwemmen, niet naar het doel (dat kan overal liggen).
+    const land = inWater ? this.nearestLand() : null
+    if (land) {
+      yaw = Math.atan2(-(land.x + 0.5 - p.x), -(land.z + 0.5 - p.z))
+    } else if (goal && Number.isFinite(goal.x) && Number.isFinite(goal.z) && Math.random() < 0.7) {
       // Mineflayer-yaw: 0 = noord (-z), positief = tegen de klok in.
       yaw = Math.atan2(-(goal.x - p.x), -(goal.z - p.z)) + rand(-0.6, 0.6)
     }
@@ -562,7 +579,104 @@ class PlayerBot {
     bot.setControlState('jump', true)
     bot.setControlState('sprint', !inWater)
     await sleep(inWater ? rand(2500, 4000) : rand(1200, 2500))
-    bot.clearControlStates()
+    bot.clearControlStates() // watchWater houdt hem weer drijvend als hij nog in het water ligt
+  }
+
+  // ---------- water ----------
+
+  // Zit zijn hoofd onder water?
+  headInWater () {
+    const p = this.bot.entity?.position
+    if (!p) return false
+    const b = this.bot.blockAt(p.offset(0, 1.62, 0))
+    return !!b && (WATERY.test(b.name) || b.getProperties?.().waterlogged === true)
+  }
+
+  inWater () {
+    return !!this.bot.entity?.isInWater || this.headInWater()
+  }
+
+  // Vangnet (elke 200 ms, net als freeHead). De pathfinder zwemt alleen terwijl hij een route
+  // volgt; zonder route (stilstaan, chatten, rondkijken, tussen activiteiten) zakt een bot naar
+  // de bodem en verdrinkt. Hier blijft hij drijven, en met te weinig lucht zwemt hij naar boven.
+  watchWater () {
+    const bot = this.bot
+    if (!this.online || !bot.entity || bot.health <= 0) return
+    const headWet = this.headInWater()
+    if (!bot.entity.isInWater && !headWet) {
+      if (this.floating) {
+        this.floating = false
+        if (!bot.pathfinder.isMoving()) bot.setControlState('jump', false)
+      }
+      return
+    }
+    if (this.surfacing) return
+    if (headWet && (bot.oxygenLevel ?? 20) <= AIR_LOW) {
+      this.rescueFromWater()
+      return
+    }
+    // In ondiep water op de bodem staan is prima; in diep water springen houdt hem boven.
+    if (!bot.pathfinder.isMoving() && (headWet || !bot.entity.onGround)) {
+      bot.setControlState('jump', true)
+      this.floating = true
+    }
+  }
+
+  // Bijna geen lucht meer: alles laten vallen, recht omhoog zwemmen en dan naar de kant.
+  async rescueFromWater () {
+    const bot = this.bot
+    this.surfacing = true // houdt al het andere werk tegen (zie guard)
+    // Lukt het niet in één keer, dan begint hij meteen opnieuw; dat telt als dezelfde keer.
+    if (!(Date.now() - this.lastRescue < 30_000)) this.stats.drownSaves++
+    this.lastRescue = Date.now()
+    const deaths = this.deaths
+    const alive = () => this.online && bot.health > 0 && this.deaths === deaths
+    debug(this.name, `onder water met ${bot.oxygenLevel} lucht, zwemt omhoog`)
+    try {
+      bot.pathfinder.setGoal(null)
+      bot.stopDigging()
+      bot.clearControlStates()
+      await bot.look(bot.entity.yaw, Math.PI / 2, true)
+      bot.setControlState('jump', true)
+      const end = Date.now() + 6000
+      while (alive() && this.headInWater() && Date.now() < end) await sleep(100)
+      // Lukt omhoog niet (ijs, een plafond), of is hij boven: dan naar de kant.
+      if (alive()) await this.getOutOfWater(20_000)
+    } catch {} finally {
+      if (this.online) bot.setControlState('jump', false)
+      this.surfacing = false
+    }
+  }
+
+  // Dichtstbijzijnde plek op het droge: een vast blok met twee blokken lucht erboven, niet veel
+  // lager dan de bot zelf (anders kiest hij de bodem van een grot onder het meer).
+  nearestLand (maxDistance = 24) {
+    const bot = this.bot
+    const feetY = Math.floor(bot.entity.position.y)
+    const dry = (b) => b && b.boundingBox === 'empty' && !b.name.includes('water') && !b.name.includes('lava') &&
+      b.getProperties?.().waterlogged !== true
+    const ground = bot.findBlock({
+      matching: (b) => b.boundingBox === 'block',
+      useExtraInfo: (b) => b.position.y >= feetY - 3 && !NOT_GROUND.test(b.name) &&
+        dry(bot.blockAt(b.position.offset(0, 1, 0))) && dry(bot.blockAt(b.position.offset(0, 2, 0))),
+      maxDistance
+    })
+    return ground ? ground.position.offset(0, 1, 0) : null
+  }
+
+  // Uit het water naar de dichtstbijzijnde kant. Geen kant in de buurt: een stuk zwemmen.
+  async getOutOfWater (ms = 30_000) {
+    if (!this.inWater()) return true
+    const land = this.nearestLand()
+    debug(this.name, 'ligt in het water, gaat naar de kant', land ? land.toString() : '(geen kant gevonden)')
+    if (!land) {
+      await this.unstuck(null)
+      return !this.inWater()
+    }
+    try {
+      await this.goto(new goals.GoalNear(land.x, land.y, land.z, 1), ms)
+    } catch {}
+    return !this.inWater()
   }
 
   // Lopen naar een plek die ver weg kan zijn: in stukken van hooguit ~50 blokken,
@@ -709,6 +823,8 @@ class PlayerBot {
     if (afk) this.log(`gaat ${(ms / 60_000).toFixed(1)} min AFK`)
     const end = Date.now() + ms
     while (this.online && Date.now() < end) {
+      // Niet blijven dobberen: AFK in het water is verdrinken.
+      if (this.inWater()) await this.getOutOfWater().catch(() => {})
       if (!afk && Math.random() < 0.3) await this.lookAround(1)
       await sleep(5000)
     }

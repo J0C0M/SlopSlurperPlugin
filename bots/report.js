@@ -47,6 +47,7 @@ class BotStats {
     this.pendingCause = null // doodsbericht dat vóór de dood zelf binnenkwam
     this.stuck = 0
     this.rejoins = 0
+    this.drownSaves = 0 // keren dat hij met bijna geen lucht naar boven moest zwemmen
     this.kicks = []
     this.errors = new Map()
     this.spots = new Map() // 'x y z' -> { block, cycles }
@@ -202,10 +203,10 @@ class RunReport {
       ''
     ]
 
-    const header = ['bot', 'stijl', 'online', 'sessies', 'gelopen', 'gebroken', 'geplaatst', 'kills', 'doden', 'vast', 'herlogin']
+    const header = ['bot', 'stijl', 'online', 'sessies', 'gelopen', 'gebroken', 'geplaatst', 'kills', 'doden', 'vast', 'herlogin', 'bijna verdronken']
     const rows = this.bots.map((b) => [
       b.name, b.personality, formatDuration(b.online(now)), b.sessions, `${Math.round(b.distance)} m`, b.broken, b.placed,
-      [...b.kills.values()].reduce((s, n) => s + n, 0), b.deaths.length, b.stuck, b.rejoins
+      [...b.kills.values()].reduce((s, n) => s + n, 0), b.deaths.length, b.stuck, b.rejoins, b.drownSaves
     ].map(String))
     const widths = header.map((h, i) => Math.max(h.length, ...rows.map((r) => r[i].length)))
     for (const r of [header, ...rows]) {
