@@ -670,9 +670,14 @@ public final class SqliteDataStore implements DataStore {
                             topValues(EventTypes.LEVEL, who, Integer.MAX_VALUE).stream().mapToLong(CountEntry::amount).sum(),
                             advancements(who, limit)),
                     player == null ? null : client(player.toString()),
+                    new Stats.Farming(
+                            topSubtypes(EventTypes.HARVEST, who, limit),
+                            topSubtypes(EventTypes.PLANT, who, limit),
+                            topSubtypes(EventTypes.FERTILIZE, who, limit)),
                     new Stats.Animals(
                             topSubtypes(EventTypes.BREED, who, limit),
                             topSubtypes(EventTypes.TAME, who, limit),
+                            topSubtypes(EventTypes.SHEAR, who, limit),
                             topValues(EventTypes.RIDE, who, limit)),
                     new Stats.World(
                             topSubtypes(EventTypes.WORLD_CHANGE, who, limit),

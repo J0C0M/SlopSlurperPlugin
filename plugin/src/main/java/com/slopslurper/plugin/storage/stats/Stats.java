@@ -34,14 +34,22 @@ public record Stats(
         long sleeps,
         Progress progress,
         Client client,
+        Farming farming,
         Animals animals,
         World world,
         Trading trading,
         Social social
 ) {
 
-    /** @param ridden totale rijtijd per soort (paard, boot, ...), in ms */
-    public record Animals(List<CountEntry> bred, List<CountEntry> tamed, List<CountEntry> ridden) {
+    /** Boeren: rijp geoogst, gezaaid en bottenmeel (aantal keer per gewas of blok). */
+    public record Farming(List<CountEntry> harvested, List<CountEntry> planted, List<CountEntry> fertilized) {
+    }
+
+    /**
+     * @param sheared aantal keer geschoren per soort
+     * @param ridden  totale rijtijd per soort (paard, boot, ...), in ms
+     */
+    public record Animals(List<CountEntry> bred, List<CountEntry> tamed, List<CountEntry> sheared, List<CountEntry> ridden) {
     }
 
     /**

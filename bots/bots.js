@@ -70,13 +70,14 @@ const REPORT_EVERY_MS = 5 * 60_000 // tussenstand, zodat er na een crash ook een
 const report = new RunReport(process.argv.slice(2).join(' '))
 
 // Elke bot krijgt een eigen speelstijl, zodat de data per speler verschilt.
-// fish telt pas als de bot een hengel heeft (anders werkt hij aan zijn doelen).
+// fish en farm tellen pas als de bot een hengel of schoffel heeft (anders werkt hij aan zijn doelen).
+// breed doet alleen iets met eten op zak dat een dier lust (graan, zaadjes, wortels).
 const PERSONALITIES = {
-  miner: { progress: 8, build: 0, fight: 1, explore: 1, idle: 1, chat: 1, home: 2, social: 3, fish: 1 },
-  builder: { progress: 6, build: 1, fight: 1, explore: 1, idle: 1, chat: 1, home: 6, social: 3, fish: 1 },
-  fighter: { progress: 6, build: 0, fight: 4, explore: 1, idle: 1, chat: 1, home: 1, social: 3, fish: 1 },
-  explorer: { progress: 5, build: 0, fight: 1, explore: 4, idle: 1, chat: 1, home: 1, social: 3, fish: 2 },
-  lazy: { progress: 3, build: 0, fight: 1, explore: 1, idle: 4, chat: 2, home: 2, social: 4, fish: 3 }
+  miner: { progress: 8, build: 0, fight: 1, explore: 1, idle: 1, chat: 1, home: 2, social: 3, fish: 1, farm: 1, breed: 0.5 },
+  builder: { progress: 6, build: 1, fight: 1, explore: 1, idle: 1, chat: 1, home: 6, social: 3, fish: 1, farm: 3, breed: 1 },
+  fighter: { progress: 6, build: 0, fight: 4, explore: 1, idle: 1, chat: 1, home: 1, social: 3, fish: 1, farm: 1, breed: 0.5 },
+  explorer: { progress: 5, build: 0, fight: 1, explore: 4, idle: 1, chat: 1, home: 1, social: 3, fish: 2, farm: 1, breed: 1 },
+  lazy: { progress: 3, build: 0, fight: 1, explore: 1, idle: 4, chat: 2, home: 2, social: 4, fish: 3, farm: 2, breed: 1 }
 }
 const PERSONALITY_NAMES = Object.keys(PERSONALITIES)
 // Huizen bouwen is experimenteel (bots lopen in lastig terrein nog vast), dus standaard uit.
@@ -97,7 +98,8 @@ const BUILDING_BLOCKS = /(_planks|_log|cobblestone|^dirt$|^stone$|^sand$|deepsla
 // Voor het huis: geen zand of grind (valt naar beneden). Hout en steen eerst.
 const HOUSE_MATERIALS = [/_planks$/, /^cobblestone$/, /_log$/, /^(stone|andesite|diorite|granite|cobbled_deepslate)$/, /^dirt$/]
 // Wat een bot in zijn kist opbergt in plaats van mee te sjouwen.
-const LOOT = /(_ore$|^raw_|^coal$|seeds|^flint$|^string$|^bone$|rotten_flesh|gunpowder|^arrow$|^feather$|^leather$|_wool$|^egg$|_sapling$|^gravel$|^clay_ball$|^sand$|^stick$|^apple$)/
+// Zaadjes en botten niet: die zijn voor de akker (zaaien, bottenmeel).
+const LOOT = /(_ore$|^raw_|^coal$|^flint$|^string$|rotten_flesh|gunpowder|^arrow$|^feather$|^leather$|_wool$|^egg$|_sapling$|^gravel$|^clay_ball$|^sand$|^stick$|^apple$)/
 const TARGET_MOBS = new Set([
   'zombie', 'skeleton', 'spider', 'husk', 'drowned', 'slime',
   'cow', 'pig', 'sheep', 'chicken', 'rabbit'
@@ -383,6 +385,7 @@ class PlayerBot {
         this.headWatch = setInterval(() => {
           this.freeHead()
           this.watchWater()
+          this.swimUp()
         }, 200)
         this.moves = { gentle: this.makeMovements(true), rough: this.makeMovements(false) }
         bot.pathfinder.setMovements(this.moves.gentle)
@@ -437,6 +440,7 @@ class PlayerBot {
       const accept = invite?.meet && this.friends.includes(invite.from) ? 0.9 : 0.8
       if (invite && invite.until > Date.now() && invite.from.online && Math.random() < accept) activity = 'joinFriend'
       if (activity === 'fish' && !this.owns('fishing_rod')) activity = 'progress'
+      if (activity === 'farm' && !this.hasItem(/_hoe$/)) activity = 'progress'
       if (!opts.only || opts.only === 'progress') {
         if (this.deathSpot) activity = 'recover'
         // Met een bed gaan de meeste bots 's nachts slapen, één keer per nacht.

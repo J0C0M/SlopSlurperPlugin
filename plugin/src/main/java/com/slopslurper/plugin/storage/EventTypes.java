@@ -92,6 +92,9 @@ public final class EventTypes {
     /** Speler temt een dier. subtype = soort. */
     public static final String TAME = "tame";
 
+    /** Speler scheert een dier. subtype = soort, value = aantal items (bijv. wol), meta.drop = welk item. */
+    public static final String SHEAR = "shear";
+
     /** Een rit is voorbij. subtype = waarop (HORSE, PIG, OAK_BOAT, MINECART, ...), value = duur in ms. */
     public static final String RIDE = "ride";
 
@@ -115,6 +118,15 @@ public final class EventTypes {
 
     /** Opgeteld gebruik van een commando. subtype = naam zonder argumenten, of UNKNOWN; value = aantal. */
     public static final String COMMAND = "command";
+
+    /** Rijp gewas geoogst (of een meloen of pompoen). subtype = gewasblok, bijv. WHEAT. */
+    public static final String HARVEST = "harvest";
+
+    /** Gewas gezaaid of geplant. subtype = gewasblok, meta.on = waarop (FARMLAND, SOUL_SAND, ...). */
+    public static final String PLANT = "plant";
+
+    /** Bottenmeel gebruikt. subtype = blok waarop. */
+    public static final String FERTILIZE = "fertilize";
 
     /** Speler komt online. meta.session = sessie-id. */
     public static final String SESSION_START = "session_start";

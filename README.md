@@ -77,7 +77,7 @@ Mac/Linux: `./start-server.sh --bots` en `./start-bots.sh`.
 
 **Meekijken.** De bots hebben zelf geen beeld (headless), maar je kunt als speler meedoen: verbind in Minecraft met `localhost`. Typ in de serverconsole `gamemode spectator <jouw naam>` en `tp <jouw naam> Bot_1`.
 
-**Wat de bots doen.** Elke bot werkt een doelenpad af, van lege handen tot ijzer: hout, houten en stenen gereedschap (ook een schep), oven, vlees jagen en bakken, kolen, fakkels, ijzer mijnen en smelten, daarna ijzeren gereedschap en armor, en ten slotte een bed en een vishengel. Tussendoor doen ze ook andere dingen: rondlopen, mobs aanvallen, vrienden opzoeken, chatten en stilstaan (soms lang genoeg om AFK te worden). Ze leren niet: het pad staat vast in de code.
+**Wat de bots doen.** Elke bot werkt een doelenpad af, van lege handen tot ijzer: hout, houten en stenen gereedschap (ook een schep), oven, vlees jagen en bakken, kolen, fakkels, ijzer mijnen en smelten, daarna ijzeren gereedschap en armor, en ten slotte een schaar, een bed, een vishengel en een schoffel. Tussendoor doen ze ook andere dingen: rondlopen, mobs aanvallen, vrienden opzoeken, chatten en stilstaan (soms lang genoeg om AFK te worden). Ze leren niet: het pad staat vast in de code.
 
 | Speelstijl | Verschil |
 |---|---|
@@ -89,7 +89,9 @@ Mac/Linux: `./start-server.sh --bots` en `./start-bots.sh`.
 
 Het volgende doel volgt uit wat een bot bij zich heeft. Na uitloggen gaat hij dus verder waar hij was. Gaat hij dood, dan probeert hij één keer zijn spullen op te halen; lukt dat niet, dan begint hij bij een eerdere stap. Wie nog geen armor heeft, werkt 's nachts ondergronds of schuilt in een gat. Erts mijnen ze alleen als het aan lucht grenst, dus niet dwars door steen heen gezien. Mijlpalen staan in de log en in `bots/state/`.
 
-**Na ijzer.** Voor een bed jagen bots op schapen tot ze 3 wol van dezelfde kleur hebben. Voor een hengel hebben ze 2 draad nodig: van een spinnenweb (met een zwaard) of van spinnen. Die zijn er vooral 's nachts, dus overdag doen ze eerst iets anders. Met een bed gaan de meeste bots 's nachts slapen: ze zetten het bed neer, slapen tot het dag is en nemen het weer mee. Met een hengel gaan ze af en toe vissen bij open water; `lazy` en `explorer` het vaakst. Op het dashboard zie je dat terug als slapen, vangsten en de advancement "Sweet Dreams".
+**Na ijzer.** Eerst een schaar (2 ijzer): daarmee scheren bots schapen voor wol, in plaats van ze te doden. Met 3 wol van dezelfde kleur maken ze een bed. Voor een hengel hebben ze 2 draad nodig: van een spinnenweb (met een zwaard) of van spinnen. Die zijn er vooral 's nachts, dus overdag doen ze eerst iets anders. Met een bed gaan de meeste bots 's nachts slapen: ze zetten het bed neer, slapen tot het dag is en nemen het weer mee. Met een hengel gaan ze af en toe vissen bij open water; `lazy` en `explorer` het vaakst. Op het dashboard zie je dat terug als scheren, slapen, vangsten en de advancement "Sweet Dreams".
+
+**Boeren en dieren.** Met een stenen schoffel legt een bot een eigen akkertje aan naast water (de plek staat in `bots/state/`). Zaadjes haalt hij uit gras. Hij ploegt, zaait, oogst alleen rijp gewas en zaait meteen opnieuw. Heeft hij een wortel of aardappel (van zombies), dan plant hij die ook. Botten van skeletten gooit hij niet meer weg: daar maakt hij bottenmeel van, voor zijn gewassen. Van graan bakt hij brood, van aardappels gebakken aardappels. Met eten dat een dier lust (graan voor koeien en schapen, zaadjes voor kippen, wortels voor varkens) voert hij twee dieren zodat ze een jong krijgen. `builder` en `lazy` boeren het meest. Let op: gewassen groeien alleen als er een speler in de buurt is, en een volle akker duurt in Minecraft een half uur tot een uur.
 
 **Grind en zand.** Bots graven liever niet onder grind of zand door. Moet het toch, dan blijven ze staan tot alles is nagevallen en weggehakt. Komt hun hoofd toch in een blok, dan hakken ze zich eerst vrij.
 
@@ -130,7 +132,7 @@ Opties:
 | `--offline-min 1 --offline-max 10` | idem | Minuten offline tussen sessies (zonder `-Schedule`) |
 | `--prefix Test` | idem | Andere naam voor de bots (`Test_1`, ...) |
 | `--host` / `--port` | idem | Andere server (standaard `localhost:25565`) |
-| `--only social` | idem | Testhulp: bots doen alleen deze activiteit (`progress`, `mine`, `build`, `fight`, `explore`, `idle`, `chat`, `social`, `home`) |
+| `--only social` | idem | Testhulp: bots doen alleen deze activiteit (`progress`, `mine`, `build`, `fight`, `explore`, `idle`, `chat`, `social`, `home`, `fish`, `farm`, `breed`) |
 
 Wil je zien wat een bot precies doet, zet dan eerst `$env:BOTS_DEBUG=1` (Bash: `BOTS_DEBUG=1 ./start-bots.sh`).
 
@@ -186,7 +188,8 @@ De plugin slaat spelersdata op in `run/plugins/SlopSlurperPlugin/data.db` (SQLit
 | `items` | Opgepakte en weggegooide items (opgeteld per item), en gereedschap en armor dat kapotgaat. Events `pickup`, `drop` en `item_break`. | `flush-seconds` (60) |
 | `progress` | Verdiende XP per bron (opgeteld), gestegen levels en advancements met de tijd sinds de eerste join. Events `xp`, `level` en `advancement`. | `flush-seconds` (60) |
 | `client` | Per sessie: client (vanilla, Fabric, Lunar, ...), versie, taal en gemiddelde ping. Komt bij de sessie in `sessions` (kolommen `client_*` en `ping_*`); zonder de tracker `sessions` gebeurt er niets. | `ping-seconds` (30) |
-| `animals` | Dieren fokken en temmen (soort), en rijden: waarop (paard, varken, boot, minecart, ...) en hoe lang. Events `breed`, `tame` en `ride`. | – |
+| `farming` | Boeren: alleen rijp geoogst gewas (en meloenen en pompoenen), zaaien en planten (met waarop), en bottenmeel gebruiken. Het gewone blok-event blijft daarnaast bestaan. Events `harvest`, `plant` en `fertilize`. | – |
+| `animals` | Dieren fokken, temmen en scheren (soort), en rijden: waarop (paard, varken, boot, minecart, ...) en hoe lang. Events `breed`, `tame`, `shear` en `ride`. | – |
 | `worlds` | Wisselen van wereld, portalen (nether, end, gateway) en teleports met oorzaak (commando, enderparel, chorusvrucht, ...) en afstand. Afstijgen en uit bed stappen tellen niet. Tijd per wereld komt uit `positions`. Events `world_change`, `portal` en `teleport`. | – |
 | `trading` | Handel met villagers: gekocht item, prijs, emeralds en beroep. En opslag openen: kisten, vaten, shulkerboxen en enderkisten. Events `trade` en `container_open`. | – |
 | `social` | Aantal chatberichten en welke commando's (opgeteld per minuut). **Nooit de inhoud:** van een commando alleen de naam (`msg`, niet `/msg Bob ...`), en een onbekend commando wordt `UNKNOWN`, want een tikfout kan een wachtwoord zijn. Met wie iemand speelt, komt uit `positions`. Events `chat` en `command`. | `flush-seconds` (60) |
@@ -199,12 +202,12 @@ De plugin slaat spelersdata op in `run/plugins/SlopSlurperPlugin/data.db` (SQLit
 
 **Over posities:** `positions` legt elke `sample-seconds` vast waar iedere online speler is. Elke rij telt als `sample-seconds` speeltijd, dus de som geeft "tijd in biome X" of "tijd met speler Y". "Ondergronds" betekent: geen daglicht en een blok boven je hoofd. Een huis zonder ramen telt dus ook mee. In de Nether en de End is dit leeg. Bij 10 seconden zijn dat 360 rijen per speler per uur.
 
-**Activiteit per minuut:** voor elke minuut dat een speler online is, bepaalt de plugin één bezigheid: mijnen, verzamelen (hout, aarde, zand), bouwen, vechten, crafting, vissen, verkennen, AFK of overig. Dat staat in de tabel `activity_minutes` en is de basis voor "waar besteden spelers hun tijd aan".
+**Activiteit per minuut:** voor elke minuut dat een speler online is, bepaalt de plugin één bezigheid: mijnen, verzamelen (hout, aarde, zand), bouwen, vechten, crafting, vissen, boeren, verkennen, AFK of overig. Dat staat in de tabel `activity_minutes` en is de basis voor "waar besteden spelers hun tijd aan".
 
 - Hoe het werkt: AFK gaat voor (minstens 30 seconden AFK in die minuut). Anders krijgt elke activiteit punten uit de events van die minuut, bijvoorbeeld 1 per gebroken steen, 3 per kill, 4 per vangst en 1 per 40 blokken lopen of varen. De hoogste score wint. Is geen enkele score hoog genoeg, dan is het "overig": online, maar zonder duidelijke bezigheid (rondhangen, chatten, in je inventory). Eén minuut "overig" tussen twee minuten met dezelfde activiteit telt mee als die activiteit, bijvoorbeeld een minuut zonder vangst tijdens het vissen.
 - Wanneer: elke minuut, voor de minuten van een paar minuten geleden. AFK wordt pas na `afk-timeout-seconds` bekend en sommige trackers schrijven pas na `flush-seconds` weg, dus de indeling loopt `afk-timeout-seconds` plus 2 minuten achter. Bij de eerste start wordt alle bestaande data ingedeeld.
 - Regels aanpassen: in `activity/ActivityClassifier`. Verhoog daar `VERSION`, dan wordt bij de volgende start alles opnieuw ingedeeld. De tests staan in `src/test` en draaien mee bij elke build.
-- Grenzen: totalen (schade, gebruikte blokken) hebben geen precieze tijd en tellen daarom minder zwaar. Farmen en handelen komen erbij zodra daar trackers voor zijn.
+- Grenzen: totalen (schade, gebruikte blokken) hebben geen precieze tijd en tellen daarom minder zwaar. Handelen telt nog niet mee. Boeren wel: oogsten, zaaien en bottenmeel, en ook gewasblokken breken of plaatsen tellen als boeren in plaats van bouwen.
 
 **Rapport per serverrun:** stop je de server, dan schrijft de plugin een rapport naar `run/plugins/SlopSlurperPlugin/reports/server_<starttijd>.txt`. Per speler staat erin hoe lang hij online was, hoe die tijd verdeeld is over de activiteiten, een tijdlijn met één teken per minuut, wat er gebeurde (blokken, kills, crafting, vangsten) en wanneer hij doodging, met oorzaak. Bijvoorbeeld:
 

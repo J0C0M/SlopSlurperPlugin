@@ -294,6 +294,7 @@
         { key: "mining", label: "Mijnen", cls: "act-1" },
         { key: "building", label: "Bouwen", cls: "act-2" },
         { key: "fishing", label: "Vissen", cls: "act-3" },
+        { key: "farming", label: "Boeren", cls: "act-9" },
         { key: "crafting", label: "Crafting", cls: "act-4" },
         { key: "exploring", label: "Verkennen", cls: "act-5" },
         { key: "gathering", label: "Verzamelen", cls: "act-6" },
@@ -811,12 +812,23 @@
         ];
     }
 
+    function farmBlocks(stats) {
+        const { harvested, planted, fertilized } = stats.farming;
+        return [
+            bars("Geoogst (rijp)", harvested),
+            bars("Gezaaid", planted),
+            bars("Bottenmeel gebruikt op", fertilized),
+        ];
+    }
+
     function animalBlocks({ stats }) {
-        const { bred, tamed, ridden } = stats.animals;
+        const { bred, tamed, sheared, ridden } = stats.animals;
         return [
             bars("Gefokt", bred),
             bars("Getemd", tamed),
+            bars("Geschoren", sheared),
             bars("Gereden (tijd)", ridden, pretty, duration),
+            ...farmBlocks(stats),
         ];
     }
 

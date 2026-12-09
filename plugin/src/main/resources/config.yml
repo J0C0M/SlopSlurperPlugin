@@ -64,7 +64,10 @@ trackers:
     enabled: true
     # Zo vaak wordt het opgetelde totaal opgeslagen.
     flush-seconds: 60
-  # Dieren fokken en temmen, en rijden (paard, varken, boot, minecart) met de duur.
+  # Boeren: rijp gewas oogsten, zaaien en bottenmeel gebruiken.
+  farming:
+    enabled: true
+  # Dieren fokken, temmen en scheren, en rijden (paard, varken, boot, minecart) met de duur.
   animals:
     enabled: true
   # Wisselen van wereld, portalen en teleports (oorzaak en afstand).
