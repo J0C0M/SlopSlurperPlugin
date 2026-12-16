@@ -9,6 +9,7 @@ Een Paper-plugin voor Minecraft **1.21.11** die ingame spelersdata opslaat, zoda
 | `plugin/` | De plugin (Maven, Java 21). **Hier werk je.** | Ja |
 | `server-template/` | De basisserver: Paper 1.21.11 (build 132), configs en de gedeelde startwereld. | Ja, maar raak hem niet aan |
 | `run/` | Jouw lokale server. Wordt bij de eerste start gekopieerd uit `server-template/`. | Nee (genegeerd) |
+| `vps/` + `vps.ps1` | De gedeelde server op Hetzner aan- en uitzetten. Zie [docs/vps-beheer.md](docs/vps-beheer.md). | Ja |
 
 Je speelt en test dus altijd in `run/`. Wat je daar bouwt, kapotmaakt of verandert, komt nooit in een commit. Je pusht alleen wijzigingen aan `plugin/`.
 
