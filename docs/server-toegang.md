@@ -120,14 +120,15 @@ ssh -N slopslurper
 ssh slop@<ip-adres>
 ```
 
-De Minecraft-console draait in tmux:
+De server staat niet altijd aan: om kosten te sparen zet de beheerder hem aan en uit met `vps.ps1` (zie [vps-beheer.md](vps-beheer.md)). Als hij aan staat, start Minecraft vanzelf, met de nieuwste versie van `dev`. De console draait in tmux:
 
 | Wat | Commando |
 |---|---|
 | Naar de console | `tmux attach -t mc` |
 | Console verlaten, server blijft draaien | **Ctrl+B**, loslaten, dan **D** |
-| Server stoppen | `stop` in de console |
-| Server starten | `cd ~/SlopSlurperPlugin && MEMORY=6G ./start-server.sh` (in tmux) |
+| Minecraft herstarten (haalt de nieuwste `dev` op) | `sudo systemctl restart slopslurper` |
+| Minecraft stoppen | `sudo systemctl stop slopslurper` (of `stop` in de console) |
+| Minecraft starten | `sudo systemctl start slopslurper` |
 | Speler toelaten | `whitelist add <minecraftnaam>` in de console |
 
 Typ **nooit** Ctrl+C of `exit` in de console zonder eerst `stop`: dan stopt de server zonder alles netjes op te slaan.
@@ -140,8 +141,8 @@ Typ **nooit** Ctrl+C of `exit` in de console zonder eerst `stop`: dan stopt de s
 |---|---|---|
 | `Permission denied (publickey)` | Je sleutel staat nog niet op de server, of SSH gebruikt een andere sleutel | Vraag de beheerder of hij erop staat. Probeer `ssh -i ~/.ssh/id_ed25519 ...` |
 | `bind: Address already in use` | Poort 8080 of 8100 is al bezet op je eigen pc | Gebruik 18080 en 18100 (zie stap 3) |
-| `Connection timed out` | Verkeerd IP-adres, of de server staat uit | Controleer het IP-adres, vraag de beheerder |
-| Dashboard laadt niet, tunnel draait wel | De Minecraft-server (met de plugin) is gestopt | Vraag de beheerder, of start hem (stap 4) |
+| `Connection timed out` of `Connection refused` bij het verbinden | Verkeerd IP-adres, of de server staat uit (hij wordt uitgezet als niemand hem gebruikt) | Controleer het IP-adres, vraag de beheerder om `.\vps.ps1 start` |
+| Dashboard laadt niet, de tunnel geeft `channel ...: open failed: connect failed: Connection refused` | De tunnel werkt, maar Minecraft (met de plugin) draait niet of is nog aan het opstarten | Wacht een paar minuten na het aanzetten, of start hem: `sudo systemctl start slopslurper` (stap 4) |
 | `PTY allocation request failed` en de verbinding sluit meteen | Je hebt alleen dashboardtoegang en verbond zonder `-N` | Dat klopt; gebruik `ssh -N ...` voor de tunnel |
 
 ---

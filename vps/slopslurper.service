@@ -1,0 +1,21 @@
+# Start de Minecraft-server bij het opstarten van de VPS, in tmux-sessie "mc" (gebruiker slop).
+# Console: tmux attach -t mc   (verlaten: Ctrl+B, D)
+# Stoppen: sudo systemctl stop slopslurper   (typt 'stop' in de console en wacht tot hij klaar is)
+# vps.ps1 installeert dit bestand als /etc/systemd/system/slopslurper.service.
+[Unit]
+Description=SlopSlurper Minecraft-server (tmux-sessie mc)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=forking
+User=slop
+WorkingDirectory=/home/slop/SlopSlurperPlugin
+ExecStart=/usr/bin/tmux new-session -d -s mc /usr/local/bin/slopslurper-start
+ExecStop=/usr/local/bin/slopslurper-stop
+TimeoutStartSec=30
+TimeoutStopSec=180
+Restart=no
+
+[Install]
+WantedBy=multi-user.target

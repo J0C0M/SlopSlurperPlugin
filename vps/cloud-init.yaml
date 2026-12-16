@@ -1,0 +1,39 @@
+#cloud-config
+# Basisinrichting van de SlopSlurper-server op Hetzner. Gebruikt door '.\vps.ps1 verhuis':
+# dat script vult __SSH_KEY__ in met jouw publieke sleutel en zet daarna de autostart
+# (slopslurper.service) en de wereld (run/) erop. Ook bruikbaar om de server opnieuw op te bouwen.
+timezone: Europe/Amsterdam
+ssh_pwauth: false
+disable_root: true
+
+users:
+  - name: slop
+    shell: /bin/bash
+    groups: [sudo]
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    lock_passwd: true
+    ssh_authorized_keys:
+      - "__SSH_KEY__"
+
+package_update: true
+package_upgrade: true
+packages:
+  - openjdk-21-jdk-headless
+  - git
+  - tmux
+  - curl
+  - ufw
+
+# Extra ruimte voor het kleine type (4 GB RAM): de plugin bouwen en Minecraft draaien.
+swap:
+  filename: /swapfile
+  size: 2G
+  maxsize: 2G
+
+runcmd:
+  - [passwd, -l, root]
+  - [sudo, -u, slop, git, clone, --branch, dev, "https://github.com/J0C0M/SlopSlurperPlugin.git", /home/slop/SlopSlurperPlugin]
+  # Alleen SSH en Minecraft open. Dashboard (8080) en BlueMap (8100) gaan via de SSH-tunnel.
+  - [ufw, allow, 22/tcp]
+  - [ufw, allow, 25565/tcp]
+  - [ufw, --force, enable]
