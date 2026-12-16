@@ -173,18 +173,38 @@ function Get-ServerType([string]$Name) {
     return $t[0]
 }
 
-function Test-TypeBeschikbaar($Type, $DatacenterId) {
-    $dc = (Invoke-Hcloud GET "/datacenters/$DatacenterId").datacenter
-    return (@($dc.server_types.available) -contains $Type.id)
+# Naam van een locatie-veld: Hetzner geeft soms een object (met name), soms alleen de naam.
+function Get-NaamVan($Waarde) {
+    if ($null -eq $Waarde) { return $null }
+    if ($Waarde -is [string]) { return $Waarde }
+    return $Waarde.name
 }
 
-# Het datacenter waar het vaste IP bij hoort (een server moet daar staan om het IP te krijgen)
-function Get-IpDatacenter($Ip) {
-    if ($Ip.PSObject.Properties['datacenter'] -and $Ip.datacenter) { return $Ip.datacenter }
-    $loc = $Ip.location.name
-    $dc = @((Invoke-Hcloud GET '/datacenters').datacenters | Where-Object { $_.location.name -eq $loc })
-    if ($dc.Count -eq 0) { throw "Geen datacenter gevonden in locatie $loc." }
-    return $dc[0]
+# Locatie (bijv. nbg1) van een server of primary IP. Hetzner heeft 'datacenter' in 2026 weggehaald;
+# 'location' is de opvolger. Een server moet in de locatie van het vaste IP staan.
+function Get-Locatie($Obj) {
+    if ($Obj.PSObject.Properties['location'] -and $Obj.location) { return (Get-NaamVan $Obj.location) }
+    if ($Obj.PSObject.Properties['datacenter'] -and $Obj.datacenter) { return $Obj.datacenter.location.name }
+    throw "Kan de locatie van '$($Obj.name)' niet bepalen."
+}
+
+# Gegevens van een servertype in een locatie: server_types[].locations[] (name, available, deprecation)
+function Get-TypeLocatie($Type, [string]$Locatie) {
+    return @($Type.locations | Where-Object {
+        (Get-NaamVan $_) -eq $Locatie -or ($_.PSObject.Properties['location'] -and (Get-NaamVan $_.location) -eq $Locatie)
+    })[0]
+}
+
+function Test-TypeBeschikbaar($Type, [string]$Locatie) {
+    $e = Get-TypeLocatie $Type $Locatie
+    if (-not $e) { return $false }
+    if ($e.PSObject.Properties['available']) { return [bool]$e.available }
+    return $true
+}
+
+function Test-TypeUitgefaseerd($Type, [string]$Locatie) {
+    $e = Get-TypeLocatie $Type $Locatie
+    return [bool]($e -and $e.PSObject.Properties['deprecation'] -and $e.deprecation)
 }
 
 function Get-UurPrijs($Type, [string]$Locatie) {
@@ -265,12 +285,28 @@ function Test-Poort([string]$Ip, [int]$Poort) {
     finally { $c.Close() }
 }
 
+# Geeft de foutmelding van ssh terug als inloggen niet lukt (leeg als het wel lukt).
+function Get-SshFout([string]$Ip, [string]$KnownHosts) {
+    $ErrorActionPreference = 'Continue'
+    $a = @($SshOpts) + @(Get-KnownHostsArgs $KnownHosts) + @('-o', 'BatchMode=yes', "slop@$Ip", 'true')
+    $uit = (& ssh.exe @a 2>&1 | ForEach-Object { "$_" }) -join "`n"
+    if ($LASTEXITCODE -eq 0) { return '' }
+    return $uit
+}
+
 function Wait-Ssh([string]$Ip, [string]$KnownHosts, [int]$TimeoutSec = 300) {
     $deadline = (Get-Date).AddSeconds($TimeoutSec)
     while ((Get-Date) -lt $deadline) {
-        if ((Test-Poort $Ip 22) -and ((Invoke-Remote -Ip $Ip -Command 'true' -KnownHosts $KnownHosts -Stil) -eq 0)) {
-            Write-Host ''
-            return
+        if (Test-Poort $Ip 22) {
+            $fout = Get-SshFout $Ip $KnownHosts
+            if ($fout -eq '') { Write-Host ''; return }
+            if ($fout -match 'HOST IDENTIFICATION HAS CHANGED|Host key verification failed') {
+                Write-Host ''
+                throw ("De SSH-host-sleutel van $Ip is anders dan je pc kent. Dat gebeurt als de server zonder " +
+                       "'.\vps.ps1 installeer' (die de sleutels vastzet) uit een snapshot is gemaakt. De server draait gewoon. " +
+                       "Oplossen: ssh-keygen -R $Ip, daarna een keer ssh slop@$Ip en de nieuwe sleutel accepteren met yes. " +
+                       'Zie docs/vps-beheer.md, Problemen.')
+            }
         }
         Write-Host -NoNewline '.'
         Start-Sleep -Seconds 5
@@ -307,7 +343,7 @@ function Wait-Minecraft([string]$Ip, [string]$KnownHosts) {
 }
 
 function Install-ServerBestanden([string]$Ip, [string]$KnownHosts) {
-    $bestanden = @('slopslurper.service', 'slopslurper-start.sh', 'slopslurper-stop.sh') | ForEach-Object { Join-Path (Join-Path $Root 'vps') $_ }
+    $bestanden = @('slopslurper.service', 'slopslurper-start.sh', 'slopslurper-stop.sh', '99-slopslurper.cfg') | ForEach-Object { Join-Path (Join-Path $Root 'vps') $_ }
     foreach ($f in $bestanden) { if (-not (Test-Path $f)) { throw "$f ontbreekt." } }
     if ((Invoke-Remote -Ip $Ip -KnownHosts $KnownHosts -Command 'rm -rf /tmp/slopslurper-install && mkdir -p /tmp/slopslurper-install') -ne 0) {
         throw "Kan niet inloggen op slop@$Ip."
@@ -317,6 +353,7 @@ function Install-ServerBestanden([string]$Ip, [string]$KnownHosts) {
            'sudo install -m 755 slopslurper-start.sh /usr/local/bin/slopslurper-start && ' +
            'sudo install -m 755 slopslurper-stop.sh /usr/local/bin/slopslurper-stop && ' +
            'sudo install -m 644 slopslurper.service /etc/systemd/system/slopslurper.service && ' +
+           'sudo install -m 644 99-slopslurper.cfg /etc/cloud/cloud.cfg.d/99-slopslurper.cfg && ' +
            'sudo systemctl daemon-reload && sudo systemctl enable --quiet slopslurper && ' +
            'cd / && rm -rf /tmp/slopslurper-install'
     if ((Invoke-Remote -Ip $Ip -KnownHosts $KnownHosts -Command $cmd) -ne 0) { throw 'Installeren van de autostart is mislukt.' }
@@ -338,7 +375,7 @@ function Show-Status {
     Write-Host ''
     if ($srv) {
         $type = Get-ServerType $srv.server_type.name
-        $uur = Get-UurPrijs $type $srv.datacenter.location.name
+        $uur = Get-UurPrijs $type (Get-Locatie $srv)
         Write-Host ('Server:     AAN, {0} ({1} vCPU / {2} GB RAM / {3} GB schijf), status {4}' -f $type.name, $type.cores, $type.memory, $srv.primary_disk_size, $srv.status) -ForegroundColor Green
         if ($null -ne $uur) { Write-Host ('            kost EUR {0:N4} per uur, ongeveer EUR {1:N2} per dag' -f $uur, ($uur * 24)) }
     } else {
@@ -348,7 +385,7 @@ function Show-Status {
         $ipPrijs = $null
         if ($pricing) {
             try {
-                $loc = (Get-IpDatacenter $ip).location.name
+                $loc = Get-Locatie $ip
                 $p = @(@($pricing.primary_ips | Where-Object { $_.type -eq 'ipv4' })[0].prices | Where-Object { $_.location -eq $loc })[0]
                 $ipPrijs = [double]::Parse($p.price_monthly.net, $Inv)
             } catch { }
@@ -402,21 +439,21 @@ function Start-Vps {
     $snaps = @(Get-Snapshots | Where-Object { $_.status -eq 'available' })
     if ($snaps.Count -eq 0) { throw 'Geen snapshot gevonden (label slopslurper=snapshot). Zie .\vps.ps1 status' }
     $snap = $snaps[0]
-    $dc = Get-IpDatacenter $ip
+    $loc = Get-Locatie $ip
 
     $klein = Get-ServerType $KleinType
     if ($snap.disk_size -gt $klein.disk) {
         throw "De snapshot komt van een schijf van $($snap.disk_size) GB, maar $KleinType heeft $($klein.disk) GB. Kies een type met een grotere schijf met -KleinType."
     }
-    if (-not (Test-TypeBeschikbaar $klein $dc.id)) {
-        throw "$KleinType is nu niet te bestellen in $($dc.name). Probeer het later opnieuw, of kies met -KleinType een ander x86-type met minstens $($snap.disk_size) GB schijf."
+    if (-not (Test-TypeBeschikbaar $klein $loc)) {
+        throw "$KleinType is nu niet te bestellen in $($loc). Probeer het later opnieuw, of kies met -KleinType een ander x86-type met minstens $($snap.disk_size) GB schijf."
     }
     $doel = $klein
     if ($Groot) {
         $doel = Get-ServerType $GrootType
-        if (-not (Test-TypeBeschikbaar $doel $dc.id)) { throw "$GrootType is nu niet te bestellen in $($dc.name). Start zonder -Groot, of kies een ander type met -GrootType." }
+        if (-not (Test-TypeBeschikbaar $doel $loc)) { throw "$GrootType is nu niet te bestellen in $($loc). Start zonder -Groot, of kies een ander type met -GrootType." }
     }
-    $uur = Get-UurPrijs $doel $dc.location.name
+    $uur = Get-UurPrijs $doel $loc
     if ($null -ne $uur) { Write-Host ('{0}: EUR {1:N4} per uur (zonder btw), elke start telt als minstens een heel uur.' -f $doel.name, $uur) }
 
     Write-Stap "Server aanmaken uit de snapshot van $($snap.created)..."
@@ -424,7 +461,7 @@ function Start-Vps {
         name               = $Naam
         server_type        = $KleinType
         image              = $snap.id
-        location           = $dc.location.name
+        location           = $loc
         start_after_create = $false
         labels             = @{ slopslurper = 'server' }
         public_net         = @{ enable_ipv4 = $true; enable_ipv6 = $false; ipv4 = $ip.id }
@@ -454,8 +491,8 @@ function Stop-Vps {
     if ($srv.primary_disk_size -gt $klein.disk) {
         Write-Let "De schijf is $($srv.primary_disk_size) GB, groter dan die van $KleinType ($($klein.disk) GB). Starten kan daarna alleen met een type met minstens zo'n schijf (-KleinType)."
     }
-    if (-not (Test-TypeBeschikbaar $klein $srv.datacenter.id)) {
-        $msg = "$KleinType is nu niet te bestellen in $($srv.datacenter.name). Na verwijderen kun je de server misschien even niet op dat type terugzetten."
+    if (-not (Test-TypeBeschikbaar $klein (Get-Locatie $srv))) {
+        $msg = "$KleinType is nu niet te bestellen in $(Get-Locatie $srv). Na verwijderen kun je de server misschien even niet op dat type terugzetten."
         if (-not $Force) { throw "$msg Er is niets veranderd. Gebruik -Force om toch door te gaan." }
         Write-Let $msg
     }
@@ -543,9 +580,9 @@ function Start-Verhuis {
     $oudIpId = $oud.public_net.ipv4.id
     if (-not $oudIpId) { throw "$($oud.name) heeft geen IPv4-adres." }
     if ($oud.status -ne 'running') { throw "Zet $($oud.name) eerst aan: de wereld wordt van de draaiende server gekopieerd." }
-    $dc = $oud.datacenter
+    $loc = Get-Locatie $oud
     $klein = Get-ServerType $KleinType
-    if (-not (Test-TypeBeschikbaar $klein $dc.id)) { throw "$KleinType is nu niet te bestellen in $($dc.name). Probeer later opnieuw of kies een ander type met -KleinType." }
+    if (-not (Test-TypeBeschikbaar $klein $loc)) { throw "$KleinType is nu niet te bestellen in $($loc). Probeer later opnieuw of kies een ander type met -KleinType." }
     $null = Get-ServerType $GrootType
     $pub = Get-PubKey
     $image = Get-UbuntuImage $oud
@@ -560,7 +597,7 @@ function Start-Verhuis {
     $kh = Join-Path $werk 'known_hosts'
 
     Write-Host ''
-    Write-Host "Oude server:   $($oud.name), $($oud.server_type.name), $oudIp, $($dc.name)"
+    Write-Host "Oude server:   $($oud.name), $($oud.server_type.name), $oudIp, $($loc)"
     Write-Host "Nieuwe server: $Naam, $KleinType ($($klein.cores) vCPU / $($klein.memory) GB / $($klein.disk) GB schijf), $($image.description)"
     Write-Host ''
     Write-Host 'Dit gebeurt er:'
@@ -590,7 +627,7 @@ function Start-Verhuis {
             name               = $Naam
             server_type        = $KleinType
             image              = $image.id
-            location           = $dc.location.name
+            location           = $loc
             user_data          = $ud
             start_after_create = $true
             labels             = @{ slopslurper = 'server' }
@@ -619,25 +656,25 @@ function Start-Verhuis {
         if ($code -ne 0) { throw 'Minecraft op de oude server is niet binnen 150 seconden gestopt.' }
 
         Write-Stap 'Inpakken op de oude server...'
-        $code = Invoke-Remote -Ip $oudIp -Command 'tar -C /home/slop -czf /tmp/slopslurper-data.tgz SlopSlurperPlugin/run .ssh/authorized_keys && sudo tar -czf /tmp/slopslurper-hostkeys.tgz /etc/ssh/ssh_host_* 2>/dev/null && sudo chown slop: /tmp/slopslurper-hostkeys.tgz && chmod 600 /tmp/slopslurper-data.tgz /tmp/slopslurper-hostkeys.tgz && du -h /tmp/slopslurper-data.tgz'
+        $code = Invoke-Remote -Ip $oudIp -Command 'tar -C /home/slop -czf /home/slop/slopslurper-data.tgz SlopSlurperPlugin/run .ssh/authorized_keys && sudo tar -czf /home/slop/slopslurper-hostkeys.tgz /etc/ssh/ssh_host_* 2>/dev/null && sudo chown slop: /home/slop/slopslurper-hostkeys.tgz && chmod 600 /home/slop/slopslurper-data.tgz /home/slop/slopslurper-hostkeys.tgz && du -h /home/slop/slopslurper-data.tgz'
         if ($code -ne 0) { throw 'Inpakken op de oude server is mislukt.' }
 
         Write-Stap 'Downloaden naar je pc...'
-        Invoke-Scp -Argumenten @("slop@$($oudIp):/tmp/slopslurper-data.tgz", "slop@$($oudIp):/tmp/slopslurper-hostkeys.tgz", '.')
-        $null = Invoke-Remote -Ip $oudIp -Command 'rm -f /tmp/slopslurper-data.tgz /tmp/slopslurper-hostkeys.tgz'
+        Invoke-Scp -Argumenten @("slop@$($oudIp):/home/slop/slopslurper-data.tgz", "slop@$($oudIp):/home/slop/slopslurper-hostkeys.tgz", '.')
+        $null = Invoke-Remote -Ip $oudIp -Command 'rm -f /home/slop/slopslurper-data.tgz /home/slop/slopslurper-hostkeys.tgz'
 
         Write-Stap 'Uploaden naar de nieuwe server...'
-        Invoke-Scp -Argumenten @('slopslurper-data.tgz', 'slopslurper-hostkeys.tgz', "slop@$($tmpIp):/tmp/") -KnownHosts $kh
+        Invoke-Scp -Argumenten @('slopslurper-data.tgz', 'slopslurper-hostkeys.tgz', "slop@$($tmpIp):/home/slop/") -KnownHosts $kh
         Remove-Item -Force (Join-Path $werk 'slopslurper-hostkeys.tgz')
 
         Write-Stap 'Uitpakken op de nieuwe server...'
         $cmd = 'cp /home/slop/.ssh/authorized_keys /tmp/ak-cloudinit && ' +
-               'tar -C /home/slop -xzf /tmp/slopslurper-data.tgz && ' +
+               'tar -C /home/slop -xzf /home/slop/slopslurper-data.tgz && ' +
                'cat /tmp/ak-cloudinit >> /home/slop/.ssh/authorized_keys && ' +
                'awk ''!seen[$0]++'' /home/slop/.ssh/authorized_keys > /tmp/ak-samen && cat /tmp/ak-samen > /home/slop/.ssh/authorized_keys && ' +
                'chmod 700 /home/slop/.ssh && chmod 600 /home/slop/.ssh/authorized_keys && ' +
-               'sudo tar -C / -xzf /tmp/slopslurper-hostkeys.tgz && ' +
-               'rm -f /tmp/slopslurper-data.tgz /tmp/slopslurper-hostkeys.tgz /tmp/ak-cloudinit /tmp/ak-samen'
+               'sudo tar -C / -xzf /home/slop/slopslurper-hostkeys.tgz && ' +
+               'rm -f /home/slop/slopslurper-data.tgz /home/slop/slopslurper-hostkeys.tgz /tmp/ak-cloudinit /tmp/ak-samen'
         if ((Invoke-Remote -Ip $tmpIp -KnownHosts $kh -Command $cmd) -ne 0) { throw 'Uitpakken op de nieuwe server is mislukt.' }
 
         $fase = 'uit'
@@ -723,23 +760,23 @@ function Test-Verhuis {
     try { $oud = Select-OudeServer } catch { Write-Nee $_.Exception.Message }
     if (-not $oud) { Write-Host ''; Write-Host 'Los eerst de fouten hierboven op.' -ForegroundColor Red; return }
     $oudIp = $oud.public_net.ipv4.ip
-    Write-Ok ("Oude server: {0}, {1}, {2} GB schijf, {3}, {4}, status {5}" -f $oud.name, $oud.server_type.name, $oud.primary_disk_size, $oudIp, $oud.datacenter.name, $oud.status)
+    Write-Ok ("Oude server: {0}, {1}, {2} GB schijf, {3}, {4}, status {5}" -f $oud.name, $oud.server_type.name, $oud.primary_disk_size, $oudIp, (Get-Locatie $oud), $oud.status)
     if ($oud.status -ne 'running') { Write-Nee 'De oude server staat uit; zet hem aan voor de verhuizing' }
     if ($oud.public_net.ipv4.id) {
         $pip = (Invoke-Hcloud GET "/primary_ips/$($oud.public_net.ipv4.id)").primary_ip
         Write-Ok ("IP {0} is een primary IP (auto_delete={1}); het script zet auto_delete uit voor het verhuist" -f $pip.ip, $pip.auto_delete)
     } else { Write-Nee 'De oude server heeft geen IPv4-adres' }
 
-    $dc = $oud.datacenter
+    $loc = Get-Locatie $oud
     foreach ($naamType in @($KleinType, $GrootType)) {
         try {
             $t = Get-ServerType $naamType
-            $uur = Get-UurPrijs $t $dc.location.name
+            $uur = Get-UurPrijs $t $loc
             $prijs = ''
             if ($null -ne $uur) { $prijs = (', EUR {0:N4} per uur' -f $uur) }
-            if (Test-TypeBeschikbaar $t $dc.id) { Write-Ok ("{0}: {1} vCPU / {2} GB / {3} GB schijf, te bestellen in {4}{5}" -f $t.name, $t.cores, $t.memory, $t.disk, $dc.name, $prijs) }
-            else { Write-Nee "$($t.name) is nu niet te bestellen in $($dc.name)" }
-            if ($t.deprecation) { Write-Nee "$($t.name) wordt door Hetzner uitgefaseerd" }
+            if (Test-TypeBeschikbaar $t $loc) { Write-Ok ("{0}: {1} vCPU / {2} GB / {3} GB schijf, te bestellen in {4}{5}" -f $t.name, $t.cores, $t.memory, $t.disk, $loc, $prijs) }
+            else { Write-Nee "$($t.name) is nu niet te bestellen in $($loc)" }
+            if (Test-TypeUitgefaseerd $t $loc) { Write-Nee "$($t.name) wordt door Hetzner uitgefaseerd" }
         } catch { Write-Nee $_.Exception.Message }
     }
     try { $img = Get-UbuntuImage $oud; Write-Ok "Image voor de nieuwe server: $($img.description)" } catch { Write-Nee $_.Exception.Message }
@@ -750,7 +787,7 @@ function Test-Verhuis {
     Write-Stap 'Je pc'
     try { $null = Get-PubKey; Write-Ok 'Publieke SSH-sleutel gevonden' } catch { Write-Nee $_.Exception.Message }
     if (Test-Path (Join-Path $Root 'vps\cloud-init.yaml')) { Write-Ok 'vps/cloud-init.yaml aanwezig' } else { Write-Nee 'vps/cloud-init.yaml ontbreekt' }
-    foreach ($f in @('slopslurper.service', 'slopslurper-start.sh', 'slopslurper-stop.sh')) {
+    foreach ($f in @('slopslurper.service', 'slopslurper-start.sh', 'slopslurper-stop.sh', '99-slopslurper.cfg')) {
         if (-not (Test-Path (Join-Path $Root "vps\$f"))) { Write-Nee "vps/$f ontbreekt" }
     }
     $tempRoot = [IO.Path]::GetTempPath()

@@ -23,12 +23,12 @@ Als PowerShell het script blokkeert: `powershell -ExecutionPolicy Bypass -File .
 
 ## Wat het kost
 
-Prijzen van Hetzner op 16-12-2026, zonder btw, locatie Nürnberg. `.\vps.ps1 status` toont de actuele prijzen.
+Prijzen van Hetzner op 16-12-2026 (uit de API), zonder btw, locatie Helsinki (hel1), waar de server staat. `.\vps.ps1 status` toont de actuele prijzen.
 
 | | Prijs |
 |---|---|
-| Klein (cpx22) | EUR 0,0272 per uur |
-| Groot (cpx32) | EUR 0,0489 per uur |
+| Klein (cpx22) | EUR 0,0264 per uur |
+| Groot (cpx32) | EUR 0,0481 per uur |
 | Vast IPv4-adres | EUR 0,50 per maand, ook als de server weg is |
 | Snapshot | EUR 0,0143 per GB per maand (alleen gebruikte, gecomprimeerde data, nu ongeveer 3 GB) |
 
@@ -36,10 +36,10 @@ Een start telt altijd als minstens één heel uur.
 
 | Gebruik per maand | Kosten |
 |---|---|
-| 20 uur klein | ongeveer EUR 1,10 |
-| 40 uur klein + 20 uur groot | ongeveer EUR 2,60 |
-| 100 uur klein + 60 uur groot | ongeveer EUR 6,20 |
-| Ter vergelijking: cpx32 altijd aan | EUR 35,99 |
+| 20 uur klein | ongeveer EUR 1,05 |
+| 40 uur klein + 20 uur groot | ongeveer EUR 2,55 |
+| 100 uur klein + 60 uur groot | ongeveer EUR 6,05 |
+| Ter vergelijking: cpx32 altijd aan | EUR 29,99 |
 
 Bronnen: [Hetzner Cloud-prijzen (CPX)](https://www.hetzner.com/cloud/regular-performance/), [Primary IP's](https://docs.hetzner.com/cloud/servers/primary-ips/overview/), [Billing FAQ](https://docs.hetzner.com/cloud/billing/faq/).
 
@@ -111,6 +111,7 @@ Heb je meer dan één server in het project? Geef dan de oude aan: `.\vps.ps1 ve
   3. kiest het geheugen aan de hand van het RAM;
   4. start `./start-server.sh` (bouwt de plugin en start Paper).
 - `sudo systemctl stop slopslurper` en het uitzetten van de server typen `stop` in de console en wachten tot de wereld is opgeslagen ([vps/slopslurper-stop.sh](../vps/slopslurper-stop.sh)).
+- [vps/99-slopslurper.cfg](../vps/99-slopslurper.cfg) zorgt dat cloud-init geen nieuwe SSH-host-sleutels maakt als de server uit een snapshot komt. Zo krijgt niemand na een `start` de waarschuwing dat de server veranderd is.
 - De bestanden in `vps/` gaan niet automatisch mee met `git pull` naar de juiste plek. Heb je ze aangepast? Dan zet je ze op de draaiende server met `.\vps.ps1 installeer`.
 
 | Wat (op de server) | Commando |
@@ -128,6 +129,6 @@ Typ je zelf `stop` in de console, dan stopt Minecraft en blijft de server aan st
 |---|---|
 | `cpx22 is nu niet te bestellen` | Hetzner heeft tijdelijk geen voorraad. `stop` gaat dan niet door (er is niets veranderd), zodat je niet zonder server komt te zitten. Probeer later, of gebruik `-Force` als je zeker weet dat je hem pas later weer nodig hebt. |
 | `SSH op ... is nog niet bereikbaar` | Zet de ssh-agent aan (zie hierboven), of kijk in de Hetzner Console of de server draait. |
-| `REMOTE HOST IDENTIFICATION HAS CHANGED` | Dat hoort niet te gebeuren: de host-sleutel gaat mee in de snapshot. Vraag na of het echt jouw server is voordat je iets in `known_hosts` weghaalt. |
+| `REMOTE HOST IDENTIFICATION HAS CHANGED`, of `start` blijft hangen op "Wachten op SSH" | Cloud-init ziet een server uit een snapshot als nieuwe machine en maakt dan nieuwe host-sleutels, tenzij `/etc/cloud/cloud.cfg.d/99-slopslurper.cfg` op de server staat (zet `.\vps.ps1 installeer` erop). Gebeurt het toch: `ssh-keygen -R <ip-adres>`, dan één keer `ssh slop@<ip-adres>` en `yes`. Teamgenoten moeten dan hetzelfde doen. Gebeurt het terwijl die instelling er wel op staat? Vraag dan eerst na of het echt jouw server is. |
 | `Load key ".../id_rsa": Operation not supported on socket` | Onschuldig: SSH probeert een sleutelbestand dat het niet kan lezen en gebruikt daarna `id_ed25519`. |
 | Dashboard komt niet op na `start` | `ssh slop@<ip-adres>`, `tmux attach -t mc`: de bouw- of startfout staat in de console. |
