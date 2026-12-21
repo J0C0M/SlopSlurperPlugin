@@ -35,9 +35,8 @@ final class ActivityIndexer {
     /** Een sample die zo kort voor een minuut ligt, telt mee voor de afstand in die minuut. */
     private static final long SAMPLE_GAP_MS = 30_000;
 
-    /** Alleen deze events zeggen iets over de bezigheid (zie {@link ActivityClassifier#scores}). */
-    private static final String TYPES = "'block_break', 'block_place', 'mob_kill', 'pvp_kill', 'damage_dealt', "
-            + "'craft', 'smelt', 'enchant', 'anvil', 'brew', 'interact', 'fish'";
+    /** Als SQL-lijst: {@code 'block_break', 'craft', ...} */
+    private static final String TYPES = "'" + String.join("', '", ActivityClassifier.EVENT_TYPES) + "'";
 
     private final Connection connection;
 

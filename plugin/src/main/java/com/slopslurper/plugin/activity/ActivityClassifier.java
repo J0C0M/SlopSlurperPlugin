@@ -18,7 +18,7 @@ import java.util.Set;
 public final class ActivityClassifier {
 
     /** Versie van de regels. Hoger = alles opnieuw indelen. */
-    public static final int VERSION = 2; // 2: boeren (FARMING) als eigen activiteit
+    public static final int VERSION = 3; // 2: boeren (FARMING), 3: handelen (TRADING) en alle boeren-events
 
     /** Zo lang AFK binnen een minuut, en de hele minuut telt als AFK. */
     static final long AFK_MS = 30_000;
@@ -44,6 +44,11 @@ public final class ActivityClassifier {
     /** Alles wat bekend is over één minuut van één speler. */
     public record Minute(List<Event> events, List<Sample> samples, long afkMs) {
     }
+
+    /** Alleen deze events zeggen iets over de bezigheid; de rest wordt niet eens opgehaald. Zie {@link #scores}. */
+    public static final Set<String> EVENT_TYPES = Set.of("block_break", "block_place", "mob_kill", "pvp_kill",
+            "damage_dealt", "craft", "smelt", "enchant", "anvil", "brew", "interact", "fish",
+            "harvest", "plant", "fertilize", "trade");
 
     private static final Set<String> MINED = Set.of(
             "STONE", "COBBLESTONE", "DEEPSLATE", "COBBLED_DEEPSLATE", "ANDESITE", "DIORITE", "GRANITE", "TUFF",
@@ -109,6 +114,8 @@ public final class ActivityClassifier {
                 // Oogsten en zaaien wegen zwaarder dan het blok-event dat er ook bij hoort
                 case "harvest", "plant" -> add(score, Activity.FARMING, 2.0 * n);
                 case "fertilize" -> add(score, Activity.FARMING, 1.0 * n);
+                // Eén ruil is al een duidelijke keuze: de villager opzoeken en het menu openen kost ook tijd
+                case "trade" -> add(score, Activity.TRADING, 2.0 * n);
                 default -> {
                     // Doden, eten, XP, sessies en dergelijke zeggen niets over de bezigheid
                 }

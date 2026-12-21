@@ -371,15 +371,16 @@
     // ---------- Tijdsbesteding (indeling per minuut) ----------
 
     /**
-     * De activiteiten in vaste volgorde. Die volgorde bepaalt de kleur (act-1 t/m act-8) en de
-     * stapelvolgorde, en is gecontroleerd op kleurenblindheid: buren in een stapel blijven te
-     * onderscheiden. Overig is grijs. Een nieuwe activiteit gaat niet in een negende kleur.
+     * De activiteiten in vaste volgorde. Dat is ook de stapelvolgorde, en die is gecontroleerd op
+     * kleurenblindheid: buren in een stapel blijven te onderscheiden. Overig is grijs. Meer dan
+     * deze tien kleuren zijn niet uit elkaar te houden: voeg een nieuwe activiteit samen met een andere.
      */
     const ACTIVITIES = [
+        { key: "farming", label: "Boeren", cls: "act-9" },
         { key: "mining", label: "Mijnen", cls: "act-1" },
         { key: "building", label: "Bouwen", cls: "act-2" },
         { key: "fishing", label: "Vissen", cls: "act-3" },
-        { key: "farming", label: "Boeren", cls: "act-9" },
+        { key: "trading", label: "Handelen", cls: "act-10" },
         { key: "crafting", label: "Crafting", cls: "act-4" },
         { key: "exploring", label: "Verkennen", cls: "act-5" },
         { key: "gathering", label: "Verzamelen", cls: "act-6" },
