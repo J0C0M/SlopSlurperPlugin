@@ -5,7 +5,7 @@ import java.util.List;
 /**
  * Sessies, doden, gevecht, items en beweging, voor één speler of de hele server.
  *
- * @param sessions    aantal sessies (alles)
+ * @param sessions    aantal sessies (ook als ze deels in de periode vallen)
  * @param playtimeMs  totale speeltijd, waarvan {@code afkMs} AFK
  * @param intervals   sessies die in de gevraagde periode vallen; het dashboard verdeelt ze over
  *                    dagen in de tijdzone van de kijker

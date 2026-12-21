@@ -6,6 +6,7 @@ import com.slopslurper.plugin.storage.stats.Overview;
 import com.slopslurper.plugin.storage.stats.PlayerDetail;
 import com.slopslurper.plugin.storage.stats.PlayerSummary;
 import com.slopslurper.plugin.storage.stats.PositionHeat;
+import com.slopslurper.plugin.storage.stats.Retention;
 import com.slopslurper.plugin.storage.stats.ServerStats;
 import com.slopslurper.plugin.storage.stats.Stats;
 
@@ -60,17 +61,16 @@ public interface DataStore {
     CompletableFuture<BlockStats> getBlockStats(UUID player, int limit);
 
     /** Server-breed overzicht: totalen, top-blokken en meest actieve spelers. */
-    CompletableFuture<Overview> getOverview(int limit, PlayerFilter filter);
+    CompletableFuture<Overview> getOverview(int limit, PlayerFilter filter, Period period);
 
-    /** Alle spelers waarvan data bestaat, meest actief eerst. */
-    CompletableFuture<List<PlayerSummary>> getPlayers(PlayerFilter filter);
+    /** Alle spelers met data in de periode, meest actief eerst. */
+    CompletableFuture<List<PlayerSummary>> getPlayers(PlayerFilter filter, Period period);
 
     /**
-     * Details van één speler.
-     *
-     * @param activitySince alleen activiteit vanaf dit tijdstip (epoch ms) meenemen
+     * Details van één speler. Leeg als de speler niet bestaat; deed hij alleen niets in de
+     * periode, dan zijn de aantallen nul.
      */
-    CompletableFuture<Optional<PlayerDetail>> getPlayer(UUID player, int limit, long activitySince);
+    CompletableFuture<Optional<PlayerDetail>> getPlayer(UUID player, int limit, Period period);
 
     /**
      * Gebroken blokken per chunk, voor de heatmap.
@@ -85,28 +85,29 @@ public interface DataStore {
      * @param player alleen deze speler, of {@code null} voor iedereen binnen {@code filter}
      * @param world  alleen deze wereld, of {@code null} voor alle werelden
      */
-    CompletableFuture<List<PositionHeat>> getPositionHeatmap(UUID player, String world, PlayerFilter filter);
+    CompletableFuture<List<PositionHeat>> getPositionHeatmap(UUID player, String world, PlayerFilter filter, Period period);
 
     /**
      * Sessies, doden, gevecht, items en beweging.
      *
      * @param player alleen deze speler, of {@code null} voor iedereen binnen {@code filter}
-     * @param since  begin van de periode voor de gegevens per dag (epoch ms)
      */
-    CompletableFuture<Stats> getStats(UUID player, int limit, long since, PlayerFilter filter);
+    CompletableFuture<Stats> getStats(UUID player, int limit, Period period, PlayerFilter filter);
 
     /**
      * Tijd per activiteit, uit de indeling per minuut.
      *
      * @param player alleen deze speler, of {@code null} voor iedereen binnen {@code filter}
      *               (dan ook de verdeling per speler)
-     * @param since  begin van de periode (epoch ms)
      */
-    CompletableFuture<ActivityStats> getActivity(UUID player, long since, PlayerFilter filter);
+    CompletableFuture<ActivityStats> getActivity(UUID player, Period period, PlayerFilter filter);
+
+    /** Nieuwe en terugkerende spelers in de periode, en wie er (sinds het begin) terugkwam of stopte. */
+    CompletableFuture<Retention> getRetention(int limit, PlayerFilter filter, Period period);
 
     /**
-     * Hoe de server draaide: per uur sinds {@code since}, en weer en dag/nacht in die periode.
+     * Hoe de server draaide: per uur (minstens de laatste 24 uur), en weer en dag/nacht in die periode.
      * Plus de clients van de spelers (laatste sessie per speler); alleen daarvoor telt {@code filter}.
      */
-    CompletableFuture<ServerStats> getServerStats(long since, PlayerFilter filter);
+    CompletableFuture<ServerStats> getServerStats(Period period, PlayerFilter filter);
 }
