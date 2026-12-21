@@ -201,6 +201,8 @@ De plugin slaat spelersdata op in `run/plugins/SlopSlurperPlugin/data.db` (SQLit
 
 **Bij een crash:** lopende sessies worden elke `checkpoint-seconds` tussentijds opgeslagen. Na een crash sluit de plugin ze bij de volgende start af op dat laatste moment, met als reden `SERVER_CRASH`.
 
+**Als opslaan mislukt** (bijvoorbeeld omdat een ander programma de database vergrendelt of de schijf vol is): de data blijft in het geheugen en de plugin probeert het elke paar seconden opnieuw. In de log staat wanneer het misging en wanneer het weer lukt. Er blijven hoogstens 200.000 rijen bewaard; daarna vervalt de oudste data. Eén rij die de database weigert, wordt overgeslagen en gelogd. Het indelen in activiteiten wacht tot alles is opgeslagen. Stopt de server terwijl opslaan nog steeds niet lukt, dan is de bewaarde data weg.
+
 **Over posities:** `positions` legt elke `sample-seconds` vast waar iedere online speler is. Elke rij telt als `sample-seconds` speeltijd, dus de som geeft "tijd in biome X" of "tijd met speler Y". "Ondergronds" betekent: geen daglicht en een blok boven je hoofd. Een huis zonder ramen telt dus ook mee. In de Nether en de End is dit leeg. Bij 10 seconden zijn dat 360 rijen per speler per uur.
 
 **Activiteit per minuut:** voor elke minuut dat een speler online is, bepaalt de plugin één bezigheid: mijnen, verzamelen (hout, aarde, zand), bouwen, vechten, crafting, vissen, boeren, verkennen, AFK of overig. Dat staat in de tabel `activity_minutes` en is de basis voor "waar besteden spelers hun tijd aan".

@@ -20,6 +20,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Types;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -70,6 +71,21 @@ public final class SqliteDataStore implements DataStore {
     private final Queue<PositionSample> pendingPositions = new ConcurrentLinkedQueue<>();
     private final Queue<ServerSample> pendingServer = new ConcurrentLinkedQueue<>();
     private final Queue<ClientInfo> pendingClients = new ConcurrentLinkedQueue<>();
+
+    /**
+     * Uit de wachtrij gehaald maar nog niet opgeslagen, oudste eerst. Normaal leeg na elke flush;
+     * blijft staan zolang schrijven mislukt. Alleen aanraken vanaf de databasethread.
+     */
+    private final Queue<Batch> unsaved = new ArrayDeque<>();
+    private volatile int unsavedRows; // ook gelezen vanaf de main thread
+    private long failingSince; // 0 als de laatste poging lukte
+    private long nextAttempt;
+    private long lastWarning;
+
+    /** Zo lang wachten na een mislukte poging. Iets korter dan de flush van elke 5 seconden. */
+    long retryDelayMs = 4_000;
+    /** Meer niet-opgeslagen rijen bewaren we niet (tientallen MB's); daarna vervalt de oudste data. */
+    int maxUnsavedRows = 200_000;
 
     private final AtomicBoolean indexing = new AtomicBoolean();
 
@@ -190,8 +206,8 @@ public final class SqliteDataStore implements DataStore {
     @Override
     public void flushAsync() {
         if (!pending.isEmpty() || !pendingSessions.isEmpty() || !pendingPositions.isEmpty() || !pendingServer.isEmpty()
-                || !pendingClients.isEmpty()) {
-            executor.execute(this::flushNow);
+                || !pendingClients.isEmpty() || unsavedRows > 0) {
+            executor.execute(() -> flushNow(false));
         }
     }
 
@@ -207,9 +223,10 @@ public final class SqliteDataStore implements DataStore {
         boolean more = false;
         try {
             if (connection != null) {
-                flushNow();
+                boolean saved = flushNow(false);
                 heartbeat();
-                more = new ActivityIndexer(connection).step(System.currentTimeMillis() - delayMs);
+                // Mist er nog data, dan niet indelen: die minuten worden later niet opnieuw bekeken
+                more = saved && new ActivityIndexer(connection).step(System.currentTimeMillis() - delayMs);
             }
         } catch (SQLException e) {
             logger.log(Level.WARNING, "Kon activiteiten niet indelen", e);
@@ -260,6 +277,15 @@ public final class SqliteDataStore implements DataStore {
     private static final String SERVER_INSERT = "INSERT INTO server_samples (created_at, interval_ms, tps, mspt, "
             + "players_online, worlds) VALUES (?, ?, ?, ?, ?, ?)";
 
+    /** Alles wat tegelijk uit de wachtrijen kwam. */
+    private record Batch(List<GameEvent> events, List<SessionRecord> sessions, List<PositionSample> positions,
+                         List<ServerSample> server, List<ClientInfo> clients) {
+
+        int size() {
+            return events.size() + sessions.size() + positions.size() + server.size() + clients.size();
+        }
+    }
+
     private static <T> List<T> drain(Queue<T> queue) {
         List<T> result = new ArrayList<>();
         T item;
@@ -269,117 +295,199 @@ public final class SqliteDataStore implements DataStore {
         return result;
     }
 
-    private void flushNow() {
+    /**
+     * Schrijft de wachtrijen weg in één transactie. Lukt dat niet, dan blijft alles in
+     * {@link #unsaved} staan voor de volgende poging.
+     *
+     * @param force ook proberen als de vorige poging net mislukte
+     * @return of alles is opgeslagen
+     */
+    private boolean flushNow(boolean force) {
         if (connection == null) {
-            return;
+            return false;
         }
-        List<GameEvent> batch = drain(pending);
-        List<SessionRecord> sessions = drain(pendingSessions);
-        List<PositionSample> positions = drain(pendingPositions);
-        List<ServerSample> server = drain(pendingServer);
-        List<ClientInfo> clients = drain(pendingClients);
-        if (batch.isEmpty() && sessions.isEmpty() && positions.isEmpty() && server.isEmpty() && clients.isEmpty()) {
-            return;
+        Batch fresh = new Batch(drain(pending), drain(pendingSessions), drain(pendingPositions),
+                drain(pendingServer), drain(pendingClients));
+        if (fresh.size() > 0) {
+            unsaved.add(fresh);
+            unsavedRows += fresh.size();
+            dropOldest();
+        }
+        if (unsaved.isEmpty()) {
+            return true;
+        }
+        // Bij een vergrendelde database duurt elke poging seconden: niet bij elke query opnieuw proberen
+        if (!force && failingSince != 0 && System.currentTimeMillis() < nextAttempt) {
+            return false;
         }
 
         try {
             connection.setAutoCommit(false);
-            // Sessies in volgorde van binnenkomst, zodat de nieuwste stand als laatste wint
-            try (PreparedStatement ps = connection.prepareStatement(SESSION_UPSERT)) {
-                for (SessionRecord rec : sessions) {
-                    ps.setString(1, rec.id());
-                    ps.setString(2, rec.playerUuid().toString());
-                    ps.setString(3, rec.playerName());
-                    ps.setLong(4, rec.startedAt());
-                    ps.setLong(5, rec.lastSeenAt());
-                    if (rec.endedAt() == null) {
-                        ps.setNull(6, Types.INTEGER);
-                    } else {
-                        ps.setLong(6, rec.endedAt());
-                    }
-                    ps.setLong(7, rec.afkMs());
-                    ps.setString(8, rec.endReason());
-                    ps.executeUpdate();
-                }
-            }
-            // Na de sessies: een nieuwe sessie staat er dan al
-            try (PreparedStatement ps = connection.prepareStatement(CLIENT_UPDATE)) {
-                for (ClientInfo c : clients) {
-                    ps.setString(1, c.brand());
-                    ps.setInt(2, c.protocol());
-                    ps.setString(3, c.version());
-                    ps.setString(4, c.locale());
-                    setInt(ps, 5, c.pingAvgMs());
-                    ps.setInt(6, c.pingSamples());
-                    ps.setString(7, c.playerUuid().toString());
-                    ps.executeUpdate();
-                }
-            }
-            try (PreparedStatement ps = connection.prepareStatement(EVENT_INSERT)) {
-                for (GameEvent ev : batch) {
-                    ps.setString(1, ev.type());
-                    ps.setString(2, ev.playerUuid() == null ? null : ev.playerUuid().toString());
-                    ps.setString(3, ev.playerName());
-                    ps.setString(4, ev.subtype());
-                    ps.setString(5, ev.world());
-                    setInt(ps, 6, ev.x());
-                    setInt(ps, 7, ev.y());
-                    setInt(ps, 8, ev.z());
-                    ps.setString(9, ev.item());
-                    ps.setString(10, ev.gameMode());
-                    ps.setDouble(11, ev.value());
-                    ps.setString(12, ev.meta().isEmpty() ? null : gson.toJson(ev.meta()));
-                    ps.setLong(13, ev.createdAt());
-                    ps.addBatch();
-                }
-                ps.executeBatch();
-            }
-            try (PreparedStatement ps = connection.prepareStatement(POSITION_INSERT)) {
-                for (PositionSample p : positions) {
-                    ps.setString(1, p.playerUuid().toString());
-                    ps.setString(2, p.world());
-                    ps.setInt(3, p.x());
-                    ps.setInt(4, p.y());
-                    ps.setInt(5, p.z());
-                    ps.setString(6, p.biome());
-                    setInt(ps, 7, p.underground() == null ? null : (p.underground() ? 1 : 0));
-                    ps.setString(8, p.vehicle());
-                    ps.setString(9, p.gameMode());
-                    ps.setInt(10, p.nearby().size());
-                    ps.setString(11, p.nearby().isEmpty() ? null
-                            : gson.toJson(p.nearby().stream().map(UUID::toString).toList()));
-                    ps.setLong(12, p.intervalMs());
-                    ps.setLong(13, p.createdAt());
-                    ps.addBatch();
-                }
-                ps.executeBatch();
-            }
-            try (PreparedStatement ps = connection.prepareStatement(SERVER_INSERT)) {
-                for (ServerSample s : server) {
-                    ps.setLong(1, s.createdAt());
-                    ps.setLong(2, s.intervalMs());
-                    ps.setDouble(3, s.tps());
-                    ps.setDouble(4, s.mspt());
-                    ps.setInt(5, s.playersOnline());
-                    ps.setString(6, gson.toJson(s.worlds()));
-                    ps.addBatch();
-                }
-                ps.executeBatch();
+            int rejected = 0;
+            for (Batch batch : unsaved) { // op volgorde, zodat de nieuwste stand van een sessie wint
+                rejected += write(batch);
             }
             connection.commit();
-        } catch (SQLException ex) {
-            logger.log(Level.SEVERE, "Kon " + batch.size() + " events, " + sessions.size() + " sessies en "
-                    + positions.size() + " posities niet opslaan", ex);
+            if (failingSince != 0) {
+                logger.info("Opslaan lukt weer: " + (unsavedRows - rejected) + " bewaarde rijen zijn alsnog opgeslagen.");
+            }
+            unsaved.clear();
+            unsavedRows = 0;
+            failingSince = 0;
+            return true;
+        } catch (SQLException | RuntimeException e) {
             try {
                 connection.rollback();
             } catch (SQLException ignored) {
+                // SQLite heeft de transactie zelf al teruggedraaid
             }
+            writeFailed(e);
+            return false;
         } finally {
             try {
                 connection.setAutoCommit(true);
             } catch (SQLException ignored) {
             }
         }
+    }
+
+    /** Meldt de eerste fout met details en daarna elke minuut kort, zodat de log leesbaar blijft. */
+    private void writeFailed(Exception e) {
+        long now = System.currentTimeMillis();
+        nextAttempt = now + retryDelayMs;
+        if (failingSince == 0) {
+            failingSince = now;
+            lastWarning = now;
+            logger.log(Level.SEVERE, "Opslaan in de database mislukt. " + unsavedRows
+                    + " rijen blijven in het geheugen; de plugin probeert het opnieuw.", e);
+        } else if (now - lastWarning >= 60_000) {
+            lastWarning = now;
+            logger.severe("Opslaan lukt al " + (now - failingSince) / 60_000 + " minuten niet (" + e.getMessage() + "). "
+                    + unsavedRows + " rijen wachten in het geheugen.");
+        }
+    }
+
+    /** Houdt het geheugen beperkt als de database lang stuk is: de oudste data gaat er dan uit. */
+    private void dropOldest() {
+        int dropped = 0;
+        while (unsavedRows > maxUnsavedRows && unsaved.size() > 1) {
+            int size = unsaved.remove().size();
+            unsavedRows -= size;
+            dropped += size;
+        }
+        if (dropped > 0) {
+            logger.severe("Te veel niet-opgeslagen data: de oudste " + dropped + " rijen zijn weggegooid.");
+        }
+    }
+
+    @FunctionalInterface
+    private interface RowWriter<T> {
+        void write(PreparedStatement ps, T row) throws SQLException;
+    }
+
+    /**
+     * Schrijft rijen één voor één binnen de lopende transactie. Een rij die zelf niet deugt, wordt
+     * overgeslagen: SQLite draait dan alleen die rij terug. Zo houdt één kapotte rij de rest niet tegen.
+     *
+     * @return aantal overgeslagen rijen
+     * @throws SQLException als er iets mis is met de database zelf
+     */
+    private <T> int writeRows(String sql, List<T> rows, RowWriter<T> writer) throws SQLException {
+        if (rows.isEmpty()) {
+            return 0;
+        }
+        int rejected = 0;
+        try (PreparedStatement ps = connection.prepareStatement(sql)) {
+            for (T row : rows) {
+                try {
+                    writer.write(ps, row);
+                    ps.executeUpdate();
+                } catch (SQLException e) {
+                    if (!isBadRow(e)) {
+                        throw e;
+                    }
+                    rejected++;
+                    logger.log(Level.WARNING, "Rij overgeslagen, de database weigert hem: " + row, e);
+                } catch (RuntimeException e) { // bijv. meta die niet als JSON te schrijven is
+                    rejected++;
+                    logger.log(Level.WARNING, "Rij overgeslagen, niet op te slaan: " + row, e);
+                }
+            }
+        }
+        return rejected;
+    }
+
+    /** Ligt het aan de rij (te groot, verplichte waarde ontbreekt, verkeerd type) en niet aan de database? */
+    private static boolean isBadRow(SQLException e) {
+        int code = e.getErrorCode() & 0xff; // de rest zijn details van dezelfde fout
+        return code == 18 || code == 19 || code == 20; // SQLITE_TOOBIG, SQLITE_CONSTRAINT, SQLITE_MISMATCH
+    }
+
+    private int write(Batch batch) throws SQLException {
+        int rejected = writeRows(SESSION_UPSERT, batch.sessions(), (ps, rec) -> {
+            ps.setString(1, rec.id());
+            ps.setString(2, rec.playerUuid().toString());
+            ps.setString(3, rec.playerName());
+            ps.setLong(4, rec.startedAt());
+            ps.setLong(5, rec.lastSeenAt());
+            if (rec.endedAt() == null) {
+                ps.setNull(6, Types.INTEGER);
+            } else {
+                ps.setLong(6, rec.endedAt());
+            }
+            ps.setLong(7, rec.afkMs());
+            ps.setString(8, rec.endReason());
+        });
+        // Na de sessies: een nieuwe sessie staat er dan al
+        rejected += writeRows(CLIENT_UPDATE, batch.clients(), (ps, c) -> {
+            ps.setString(1, c.brand());
+            ps.setInt(2, c.protocol());
+            ps.setString(3, c.version());
+            ps.setString(4, c.locale());
+            setInt(ps, 5, c.pingAvgMs());
+            ps.setInt(6, c.pingSamples());
+            ps.setString(7, c.playerUuid().toString());
+        });
+        rejected += writeRows(EVENT_INSERT, batch.events(), (ps, ev) -> {
+            ps.setString(1, ev.type());
+            ps.setString(2, ev.playerUuid() == null ? null : ev.playerUuid().toString());
+            ps.setString(3, ev.playerName());
+            ps.setString(4, ev.subtype());
+            ps.setString(5, ev.world());
+            setInt(ps, 6, ev.x());
+            setInt(ps, 7, ev.y());
+            setInt(ps, 8, ev.z());
+            ps.setString(9, ev.item());
+            ps.setString(10, ev.gameMode());
+            ps.setDouble(11, ev.value());
+            ps.setString(12, ev.meta().isEmpty() ? null : gson.toJson(ev.meta()));
+            ps.setLong(13, ev.createdAt());
+        });
+        rejected += writeRows(POSITION_INSERT, batch.positions(), (ps, p) -> {
+            ps.setString(1, p.playerUuid().toString());
+            ps.setString(2, p.world());
+            ps.setInt(3, p.x());
+            ps.setInt(4, p.y());
+            ps.setInt(5, p.z());
+            ps.setString(6, p.biome());
+            setInt(ps, 7, p.underground() == null ? null : (p.underground() ? 1 : 0));
+            ps.setString(8, p.vehicle());
+            ps.setString(9, p.gameMode());
+            ps.setInt(10, p.nearby().size());
+            ps.setString(11, p.nearby().isEmpty() ? null
+                    : gson.toJson(p.nearby().stream().map(UUID::toString).toList()));
+            ps.setLong(12, p.intervalMs());
+            ps.setLong(13, p.createdAt());
+        });
+        rejected += writeRows(SERVER_INSERT, batch.server(), (ps, sample) -> {
+            ps.setLong(1, sample.createdAt());
+            ps.setLong(2, sample.intervalMs());
+            ps.setDouble(3, sample.tps());
+            ps.setDouble(4, sample.mspt());
+            ps.setInt(5, sample.playersOnline());
+            ps.setString(6, gson.toJson(sample.worlds()));
+        });
+        return rejected;
     }
 
     private static void setInt(PreparedStatement ps, int index, Integer value) throws SQLException {
@@ -971,7 +1079,7 @@ public final class SqliteDataStore implements DataStore {
     /** Voert een leesquery uit op de DB-thread, na het wegschrijven van de wachtrij. */
     private <T> CompletableFuture<T> query(SqlWork<T> work) {
         return CompletableFuture.supplyAsync(() -> {
-            flushNow();
+            flushNow(false);
             try {
                 return work.run();
             } catch (SQLException e) {
@@ -1059,7 +1167,9 @@ public final class SqliteDataStore implements DataStore {
     @Override
     public void close() {
         executor.execute(() -> {
-            flushNow();
+            if (!flushNow(true) && !flushNow(true) && unsavedRows > 0) { // laatste kans, dus twee keer
+                logger.severe("Bij het afsluiten konden " + unsavedRows + " rijen niet worden opgeslagen. Die zijn verloren.");
+            }
             if (connection != null && runId >= 0) {
                 endRun(runId, runStart, System.currentTimeMillis(), "STOPPED");
             }
