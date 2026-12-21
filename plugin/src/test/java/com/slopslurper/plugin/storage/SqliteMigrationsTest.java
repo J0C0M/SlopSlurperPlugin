@@ -25,6 +25,36 @@ class SqliteMigrationsTest {
         }
     }
 
+    /** Een database van vóór er migraties waren: alleen block_breaks, zonder schema_version. */
+    @Test
+    void vanDeOudsteDatabaseNaarDeNieuwste() throws Exception {
+        File db = new File(folder, "data.db");
+        try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + db); Statement st = c.createStatement()) {
+            st.execute("CREATE TABLE block_breaks (id INTEGER PRIMARY KEY AUTOINCREMENT, player_uuid TEXT NOT NULL, "
+                    + "player_name TEXT NOT NULL, block_type TEXT NOT NULL, world TEXT NOT NULL, x INTEGER NOT NULL, "
+                    + "y INTEGER NOT NULL, z INTEGER NOT NULL, tool TEXT NOT NULL, game_mode TEXT NOT NULL, broken_at INTEGER NOT NULL)");
+            st.execute("INSERT INTO block_breaks (player_uuid, player_name, block_type, world, x, y, z, tool, game_mode, broken_at) "
+                    + "VALUES ('11111111-1111-4111-8111-111111111111', 'Anna', 'STONE', 'world', 1, 2, 3, 'HAND', 'SURVIVAL', 1000)");
+        }
+
+        SqliteDataStore store = new SqliteDataStore(folder, Logger.getAnonymousLogger());
+        store.open();
+        try {
+            var overview = store.getOverview(10, PlayerFilter.ALL, Period.ALL).get();
+            assertEquals(1, overview.totalBreaks());
+            assertEquals("Anna", overview.topPlayers().get(0).name());
+        } finally {
+            store.close();
+        }
+
+        try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + db); Statement st = c.createStatement()) {
+            int newest = SqliteMigrations.MIGRATIONS.get(SqliteMigrations.MIGRATIONS.size() - 1).version();
+            assertEquals(newest, number(st, "SELECT MAX(version) FROM schema_version"));
+            assertEquals(newest, SqliteMigrations.MIGRATIONS.size()); // versies lopen door, zonder gaten
+        }
+        assertTrue(new File(folder, "data.db.backup-v0").exists());
+    }
+
     /** Een database van vóór de nieuwe indexen (versie 8) houdt zijn data en krijgt eerst een backup. */
     @Test
     void indexenOpBestaandeData() throws Exception {
