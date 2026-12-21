@@ -38,6 +38,12 @@ final class RunReport {
             Activity.COMBAT, "vechten", Activity.CRAFTING, "crafting", Activity.FISHING, "vissen",
             Activity.FARMING, "boeren", Activity.EXPLORING, "verkennen", Activity.AFK, "AFK", Activity.OTHER, "overig"));
 
+    static {
+        // Map.of kan er maar tien aan
+        SYMBOL.put(Activity.TRADING, 'H');
+        LABEL.put(Activity.TRADING, "handelen");
+    }
+
     /** Zoveel minuten per regel in de tijdlijn. */
     private static final int LINE_MINUTES = 60;
 
@@ -96,7 +102,7 @@ final class RunReport {
         try (PreparedStatement ps = connection.prepareStatement("""
                 SELECT player_uuid, type, SUM(COALESCE(json_extract(meta, '$.count'), 1)) FROM events
                 WHERE created_at >= ? AND created_at < ? AND type IN
-                      ('block_break', 'block_place', 'mob_kill', 'pvp_kill', 'craft', 'smelt', 'fish', 'sleep')
+                      ('block_break', 'block_place', 'mob_kill', 'pvp_kill', 'craft', 'smelt', 'fish', 'trade', 'sleep')
                 GROUP BY player_uuid, type""")) {
             ps.setLong(1, start);
             ps.setLong(2, end);

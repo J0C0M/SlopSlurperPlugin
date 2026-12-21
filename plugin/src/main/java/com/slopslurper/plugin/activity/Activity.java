@@ -11,6 +11,7 @@ public enum Activity {
     CRAFTING,
     FISHING,
     FARMING,
+    TRADING,
     EXPLORING,
     AFK,
     OTHER;

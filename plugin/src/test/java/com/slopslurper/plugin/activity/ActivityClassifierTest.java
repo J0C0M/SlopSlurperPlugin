@@ -77,6 +77,17 @@ class ActivityClassifierTest {
     }
 
     @Test
+    void tradingIsTrading() {
+        assertEquals(Activity.TRADING, classify(times("trade", "BREAD", 1)));
+        assertEquals(Activity.TRADING, classify(times("trade", "EMERALD", 3), times("block_break", "STONE", 2)));
+    }
+
+    @Test
+    void oneTradeDuringOtherWorkIsNotTrading() {
+        assertEquals(Activity.MINING, classify(times("trade", "BREAD", 1), times("block_break", "STONE", 10)));
+    }
+
+    @Test
     void cropBlocksAloneAreFarmingNotBuilding() {
         // Zonder de boeren-tracker (uit in de config) toch geen "bouwen"
         assertEquals(Activity.FARMING, classify(times("block_place", "CARROTS", 6), times("block_break", "FARMLAND", 1)));
