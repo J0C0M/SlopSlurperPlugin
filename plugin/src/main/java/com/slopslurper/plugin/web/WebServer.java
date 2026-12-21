@@ -15,6 +15,9 @@ import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.time.DateTimeException;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -50,6 +53,8 @@ import java.util.logging.Logger;
  *   GET /api/players/{uuid}/activity tijd per activiteit en per uur van één speler
  *   GET /api/server                TPS, spelers online, weer en dag/nacht per uur, en clients
  *   GET /api/retention             nieuwe en terugkerende spelers, en wie er stopte
+ *   GET /api/export/players.csv, sessions.csv en activity.csv[?player=uuid&tz=Europe/Amsterdam]
+ *                                  downloads voor Excel; tz is de tijdzone van de datums (standaard die van de server)
  *   GET /api/config                instellingen voor de frontend (bijv. of de 3D-kaart beschikbaar is)
  */
 public final class WebServer {
@@ -66,7 +71,14 @@ public final class WebServer {
 
     /** Endpoints die zonder periode alles tellen in plaats van {@value #DEFAULT_DAYS} dagen. */
     private static final Set<String> ALL_BY_DEFAULT = Set.of(
-            "/api/overview", "/api/players", "/api/heatmap/positions", "/api/retention");
+            "/api/overview", "/api/players", "/api/heatmap/positions", "/api/retention",
+            "/api/export/players.csv", "/api/export/sessions.csv", "/api/export/activity.csv");
+
+    /** Naam van het gedownloade bestand, zonder datum. */
+    private static final Map<String, String> EXPORTS = Map.of(
+            "/api/export/players.csv", "spelers",
+            "/api/export/sessions.csv", "sessies",
+            "/api/export/activity.csv", "tijdsbesteding");
 
     private static final Map<String, String> STATIC_FILES = Map.of(
             "/", "index.html",
@@ -145,7 +157,12 @@ public final class WebServer {
                 handleMap(exchange, path.endsWith("/tile"));
             } else {
                 ResponseCache.Response response = respond(path, exchange.getRequestURI());
-                sendText(exchange, response.status(), JSON, response.body());
+                boolean download = response.status() == 200 && EXPORTS.containsKey(path);
+                if (download) {
+                    exchange.getResponseHeaders().set("Content-Disposition",
+                            "attachment; filename=\"slopslurper-" + EXPORTS.get(path) + "-" + LocalDate.now() + ".csv\"");
+                }
+                sendText(exchange, response.status(), download ? "text/csv; charset=utf-8" : JSON, response.body());
             }
         } catch (Exception e) {
             logger.log(Level.WARNING, "Fout in dashboard-API", e);
@@ -178,7 +195,8 @@ public final class WebServer {
             return json(400, Map.of("error", "Ongeldige periode, gebruik from en to in epoch-milliseconden of days"));
         }
 
-        if (path.equals("/api/heatmap") || path.equals("/api/heatmap/positions") || path.equals("/api/stats")) {
+        if (path.equals("/api/heatmap") || path.equals("/api/heatmap/positions") || path.equals("/api/stats")
+                || EXPORTS.containsKey(path)) {
             UUID player = null;
             String playerParam = queryParam(uri, "player");
             if (playerParam != null) {
@@ -188,7 +206,9 @@ public final class WebServer {
                     return json(400, Map.of("error", "Ongeldige UUID"));
                 }
             }
-            if (path.equals("/api/stats")) {
+            if (EXPORTS.containsKey(path)) {
+                return export(path, player, period, filter, queryParam(uri, "tz"));
+            } else if (path.equals("/api/stats")) {
                 return json(200, await(store.getStats(player, TOP_SIZE, period, filter)));
             } else if (path.equals("/api/heatmap")) {
                 return json(200, await(store.getBlockBreakHeatmap(player, filter)));
@@ -231,6 +251,21 @@ public final class WebServer {
         } else {
             return json(404, Map.of("error", "Onbekend endpoint"));
         }
+    }
+
+    private ResponseCache.Response export(String path, UUID player, Period period, PlayerFilter filter, String tz) throws Exception {
+        ZoneId zone;
+        try {
+            zone = tz == null ? ZoneId.systemDefault() : ZoneId.of(tz);
+        } catch (DateTimeException e) {
+            return json(400, Map.of("error", "Onbekende tijdzone, gebruik bijvoorbeeld tz=Europe/Amsterdam"));
+        }
+        byte[] csv = switch (path) {
+            case "/api/export/players.csv" -> CsvExport.players(await(store.getPlayers(filter, period)), zone);
+            case "/api/export/sessions.csv" -> CsvExport.sessions(await(store.getSessions(player, period, filter)), zone);
+            default -> CsvExport.activity(await(store.getActivityPerDay(player, period, filter, zone)));
+        };
+        return new ResponseCache.Response(200, csv);
     }
 
     private ResponseCache.Response json(int status, Object body) {

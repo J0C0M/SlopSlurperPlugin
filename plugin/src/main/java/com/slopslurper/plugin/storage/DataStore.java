@@ -1,5 +1,6 @@
 package com.slopslurper.plugin.storage;
 
+import com.slopslurper.plugin.storage.stats.ActivityDay;
 import com.slopslurper.plugin.storage.stats.ActivityStats;
 import com.slopslurper.plugin.storage.stats.ChunkHeat;
 import com.slopslurper.plugin.storage.stats.Overview;
@@ -8,8 +9,10 @@ import com.slopslurper.plugin.storage.stats.PlayerSummary;
 import com.slopslurper.plugin.storage.stats.PositionHeat;
 import com.slopslurper.plugin.storage.stats.Retention;
 import com.slopslurper.plugin.storage.stats.ServerStats;
+import com.slopslurper.plugin.storage.stats.SessionRow;
 import com.slopslurper.plugin.storage.stats.Stats;
 
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -101,6 +104,21 @@ public interface DataStore {
      *               (dan ook de verdeling per speler)
      */
     CompletableFuture<ActivityStats> getActivity(UUID player, Period period, PlayerFilter filter);
+
+    /**
+     * Alle sessies die (deels) in de periode vallen, nieuwste eerst.
+     *
+     * @param player alleen deze speler, of {@code null} voor iedereen binnen {@code filter}
+     */
+    CompletableFuture<List<SessionRow>> getSessions(UUID player, Period period, PlayerFilter filter);
+
+    /**
+     * Tijd per activiteit, per dag en per speler; oudste dag eerst.
+     *
+     * @param player alleen deze speler, of {@code null} voor iedereen binnen {@code filter}
+     * @param zone   tijdzone die bepaalt wanneer een dag begint
+     */
+    CompletableFuture<List<ActivityDay>> getActivityPerDay(UUID player, Period period, PlayerFilter filter, ZoneId zone);
 
     /** Nieuwe en terugkerende spelers in de periode, en wie er (sinds het begin) terugkwam of stopte. */
     CompletableFuture<Retention> getRetention(int limit, PlayerFilter filter, Period period);

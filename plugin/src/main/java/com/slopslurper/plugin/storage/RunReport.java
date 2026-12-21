@@ -33,15 +33,9 @@ final class RunReport {
             Activity.CRAFTING, 'C', Activity.FISHING, 'F', Activity.FARMING, 'L', Activity.EXPLORING, 'E',
             Activity.AFK, 'A', Activity.OTHER, '.'));
 
-    private static final Map<Activity, String> LABEL = new EnumMap<>(Map.of(
-            Activity.MINING, "mijnen", Activity.GATHERING, "verzamelen", Activity.BUILDING, "bouwen",
-            Activity.COMBAT, "vechten", Activity.CRAFTING, "crafting", Activity.FISHING, "vissen",
-            Activity.FARMING, "boeren", Activity.EXPLORING, "verkennen", Activity.AFK, "AFK", Activity.OTHER, "overig"));
-
     static {
         // Map.of kan er maar tien aan
         SYMBOL.put(Activity.TRADING, 'H');
-        LABEL.put(Activity.TRADING, "handelen");
     }
 
     /** Zoveel minuten per regel in de tijdlijn. */
@@ -142,7 +136,7 @@ final class RunReport {
         }
         out.append("\nTijdlijn: één teken per minuut. ");
         for (Activity a : Activity.values()) {
-            out.append(SYMBOL.get(a)).append(" = ").append(LABEL.get(a)).append(", ");
+            out.append(SYMBOL.get(a)).append(" = ").append(a.label()).append(", ");
         }
         out.append("spatie = offline.\n");
 
@@ -180,7 +174,7 @@ final class RunReport {
         sorted.sort((x, y) -> y.getValue() - x.getValue());
         List<String> parts = new ArrayList<>();
         for (Map.Entry<Activity, Integer> e : sorted) {
-            parts.add(LABEL.get(e.getKey()) + " " + Math.round(100.0 * e.getValue() / p.minutes.size()) + "% ("
+            parts.add(e.getKey().label() + " " + Math.round(100.0 * e.getValue() / p.minutes.size()) + "% ("
                     + e.getValue() + " min)");
         }
         out.append("  ").append(String.join(", ", parts)).append("\n");

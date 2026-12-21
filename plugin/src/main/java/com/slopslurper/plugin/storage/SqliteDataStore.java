@@ -1,6 +1,7 @@
 package com.slopslurper.plugin.storage;
 
 import com.google.gson.Gson;
+import com.slopslurper.plugin.storage.stats.ActivityDay;
 import com.slopslurper.plugin.storage.stats.ActivityStats;
 import com.slopslurper.plugin.storage.stats.ChunkHeat;
 import com.slopslurper.plugin.storage.stats.CountEntry;
@@ -10,6 +11,7 @@ import com.slopslurper.plugin.storage.stats.PlayerSummary;
 import com.slopslurper.plugin.storage.stats.PositionHeat;
 import com.slopslurper.plugin.storage.stats.Retention;
 import com.slopslurper.plugin.storage.stats.ServerStats;
+import com.slopslurper.plugin.storage.stats.SessionRow;
 import com.slopslurper.plugin.storage.stats.Stats;
 
 import java.io.File;
@@ -21,6 +23,11 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Types;
 import java.util.ArrayDeque;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -724,23 +731,74 @@ public final class SqliteDataStore implements DataStore {
             }
         }
         List<ActivityStats.Player> result = new ArrayList<>();
-        try (PreparedStatement names = prepare(
-                "SELECT player_name FROM sessions WHERE player_uuid = ? ORDER BY started_at DESC LIMIT 1")) {
-            for (Map.Entry<String, List<CountEntry>> e : perPlayer.entrySet()) {
-                names.setString(1, e.getKey());
-                String name = e.getKey();
-                try (ResultSet rs = names.executeQuery()) {
-                    if (rs.next()) {
-                        name = rs.getString(1);
-                    }
-                }
-                long total = e.getValue().stream().mapToLong(CountEntry::amount).sum();
-                result.add(new ActivityStats.Player(e.getKey(), name, PlayerFilter.isBot(UUID.fromString(e.getKey())),
-                        total, e.getValue()));
-            }
+        for (Map.Entry<String, List<CountEntry>> e : perPlayer.entrySet()) {
+            long total = e.getValue().stream().mapToLong(CountEntry::amount).sum();
+            result.add(new ActivityStats.Player(e.getKey(), playerName(e.getKey()),
+                    PlayerFilter.isBot(UUID.fromString(e.getKey())), total, e.getValue()));
         }
         result.sort((a, b) -> Long.compare(b.totalMs(), a.totalMs()));
         return result;
+    }
+
+    /** Naam uit de laatste sessie, of de UUID als die er niet is. */
+    private String playerName(String uuid) throws SQLException {
+        try (PreparedStatement ps = prepare(
+                "SELECT player_name FROM sessions WHERE player_uuid = ? ORDER BY started_at DESC LIMIT 1", uuid);
+             ResultSet rs = ps.executeQuery()) {
+            return rs.next() ? rs.getString(1) : uuid;
+        }
+    }
+
+    @Override
+    public CompletableFuture<List<SessionRow>> getSessions(UUID player, Period period, PlayerFilter filter) {
+        Scope who = new Scope(player == null ? null : player.toString(), filter, period);
+        return query(() -> {
+            List<SessionRow> result = new ArrayList<>();
+            try (PreparedStatement ps = prepare("SELECT player_uuid, player_name, started_at, ended_at, " + SESSION_DURATION
+                    + ", afk_ms, end_reason FROM sessions WHERE 1 = 1" + who.andSession() + " ORDER BY started_at DESC", who.args());
+                 ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    long ended = rs.getLong(4);
+                    Long endedAt = rs.wasNull() ? null : ended; // direct na getLong(4) controleren
+                    result.add(new SessionRow(rs.getString(1), rs.getString(2), PlayerFilter.isBot(UUID.fromString(rs.getString(1))),
+                            rs.getLong(3), endedAt, rs.getLong(5), rs.getLong(6), rs.getString(7)));
+                }
+            }
+            return result;
+        });
+    }
+
+    @Override
+    public CompletableFuture<List<ActivityDay>> getActivityPerDay(UUID player, Period period, PlayerFilter filter, ZoneId zone) {
+        Scope who = new Scope(player == null ? null : player.toString(), filter, period);
+        return query(() -> {
+            record Key(LocalDate day, String uuid) {
+            }
+            Map<Key, Map<String, Long>> days = new LinkedHashMap<>();
+            // Per kwartier: grof genoeg om snel te zijn, en in elke tijdzone valt middernacht op een kwartier
+            try (PreparedStatement ps = prepare("SELECT (minute / 900000) * 900000 AS quarter, player_uuid, activity, COUNT(*) * 60000 "
+                    + "FROM activity_minutes WHERE 1 = 1" + who.andOn("minute")
+                    + " GROUP BY quarter, player_uuid, activity ORDER BY quarter", who.args());
+                 ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    LocalDate day = Instant.ofEpochMilli(rs.getLong(1)).atZone(zone).toLocalDate();
+                    days.computeIfAbsent(new Key(day, rs.getString(2)), k -> new HashMap<>())
+                            .merge(rs.getString(3), rs.getLong(4), Long::sum);
+                }
+            }
+            Map<String, String> names = new HashMap<>();
+            List<ActivityDay> result = new ArrayList<>();
+            for (Map.Entry<Key, Map<String, Long>> e : days.entrySet()) {
+                String uuid = e.getKey().uuid();
+                if (!names.containsKey(uuid)) {
+                    names.put(uuid, playerName(uuid));
+                }
+                result.add(new ActivityDay(e.getKey().day(), uuid, names.get(uuid),
+                        PlayerFilter.isBot(UUID.fromString(uuid)), e.getValue()));
+            }
+            result.sort(Comparator.comparing(ActivityDay::day).thenComparing(ActivityDay::name, String.CASE_INSENSITIVE_ORDER));
+            return result;
+        });
     }
 
     @Override
