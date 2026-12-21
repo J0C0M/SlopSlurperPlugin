@@ -97,12 +97,14 @@ class FailedWriteTest {
 
     @Test
     void vergrendeldeDatabaseKostGeenData() throws Exception {
+        store.retryDelayMs = 500; // elke poging wacht seconden op het slot: één is genoeg
         try (Connection c = connect(); Statement st = c.createStatement()) {
             st.execute("BEGIN IMMEDIATE");
             store.recordEvent(event("STONE").build());
             flush();
             st.execute("ROLLBACK");
         }
+        Thread.sleep(600);
         flush();
         assertEquals(1, count("SELECT COUNT(*) FROM events"));
     }

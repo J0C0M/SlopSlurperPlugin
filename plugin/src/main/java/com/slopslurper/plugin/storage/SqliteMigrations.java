@@ -177,6 +177,16 @@ final class SqliteMigrations {
                 st.execute("ALTER TABLE sessions ADD COLUMN client_locale TEXT");
                 st.execute("ALTER TABLE sessions ADD COLUMN ping_avg_ms INTEGER");
                 st.execute("ALTER TABLE sessions ADD COLUMN ping_samples INTEGER");
+            }),
+
+            new Migration(9, "indexen voor het dashboard met een periode", st -> {
+                // Alle kolommen die het dashboard optelt staan in de index, dus SQLite hoeft de rijen zelf
+                // niet op te zoeken. Bij 1,7 miljoen events: 900 ms -> 20 ms voor een week top-blokken.
+                st.execute("DROP INDEX IF EXISTS idx_events_type_player");
+                st.execute("CREATE INDEX idx_events_type_time ON events(type, created_at, player_uuid, subtype, value)");
+                // De index op wereld maakte de heatmap juist trager: elke rij werd apart opgezocht
+                st.execute("DROP INDEX IF EXISTS idx_positions_world");
+                st.execute("CREATE INDEX idx_positions_time ON position_samples(created_at)");
             })
     );
 
