@@ -196,8 +196,19 @@
         }[reason] ?? pretty(reason);
     }
 
-    function card(title, content, wide = false) {
-        return h("section", { class: wide ? "card wide" : "card" }, h("h2", {}, title), content);
+    /** downloads: links {label, href} rechts naast de titel. */
+    function card(title, content, wide = false, downloads = []) {
+        return h("section", { class: wide ? "card wide" : "card" },
+            h("div", { class: "card-head" }, h("h2", {}, title), downloads.length
+                ? h("div", { class: "downloads" }, downloads.map(d => h("a", { href: d.href, download: "",
+                    title: `Te openen in Excel: ${period().text}` }, d.label))) : null),
+            content);
+    }
+
+    /** Downloadlink voor een export; volgt de gekozen periode, en het filter of één speler. */
+    function csv(name, label, player) {
+        const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        return { label, href: ranged(`/api/export/${name}.csv`, { ...(player ? { player } : { players: filter.value }), ...(tz ? { tz } : {}) }) };
     }
 
     function empty(title, text) {
@@ -445,7 +456,7 @@
     }
 
     /** Blokken voor de tab Tijdsbesteding, voor de server of één speler. */
-    function timeBlocks(activity, players, previous) {
+    function timeBlocks(activity, players, previous, download) {
         const shown = presentActivities(activity?.totals);
         if (!shown.length) {
             return [{ title: "Tijdsbesteding", wide: true, content: h("p", { class: "muted" },
@@ -464,7 +475,7 @@
                     change(ms, before(key), duration)].filter(Boolean).join(" · ")), until) },
             { title: players ? "Wanneer doen spelers wat?" : "Wanneer doet deze speler wat?",
                 content: stackedChart(activityPerHourOfDay(activity.hours, shown), shown, 3) },
-            { title: chartTitle("Tijdsbesteding"), wide: true,
+            { title: chartTitle("Tijdsbesteding"), wide: true, downloads: [download],
                 content: h("div", {}, stackedChart(points, shown, chartLabelEvery()), activityTable(points, shown)) },
         ];
         if (players?.length) {
@@ -678,8 +689,9 @@
 
     /** Tabbladen van het overzicht. Net als bij een speler, maar zonder detail: het gaat om de hele server. */
     const OVERVIEW_TABS = [
-        { id: "spelers", label: "Spelers", blocks: ({ players }) => [{ title: "Spelers", content: playerTable(players), wide: true }] },
-        { id: "tijd", label: "Tijdsbesteding", blocks: ({ activity, previous }) => timeBlocks(activity, activity?.players, previous?.activity) },
+        { id: "spelers", label: "Spelers", blocks: ({ players }) => [{ title: "Spelers", content: playerTable(players), wide: true,
+            downloads: [csv("players", "Spelers (CSV)"), csv("sessions", "Sessies (CSV)")] }] },
+        { id: "tijd", label: "Tijdsbesteding", blocks: ({ activity, previous }) => timeBlocks(activity, activity?.players, previous?.activity, csv("activity", "Per dag (CSV)")) },
         { id: "terugkeer", label: "Terugkeer", blocks: ({ retention, previous }) => retentionBlocks(retention, previous?.retention) },
         { id: "activiteit", label: "Activiteit", blocks: ({ stats }) => {
             const [perDay, afk] = playtimeBlocks(stats);
@@ -862,7 +874,8 @@
     /** Tabbladen van de spelerspagina. Elk maakt van {detail, stats} blokken {title, content, wide?, empty?}. */
     const PLAYER_TABS = [
         { id: "activiteit", label: "Activiteit", blocks: activityBlocks },
-        { id: "tijd", label: "Tijdsbesteding", blocks: ({ activity, previous }) => timeBlocks(activity, null, previous?.activity) },
+        { id: "tijd", label: "Tijdsbesteding", blocks: ({ detail, activity, previous }) => timeBlocks(activity, null, previous?.activity,
+            csv("activity", "Per dag (CSV)", detail.player.uuid)) },
         { id: "blokken", label: "Blokken", blocks: blockBlocks },
         { id: "gevecht", label: "Gevecht", blocks: combatBlocks },
         { id: "items", label: "Items", blocks: itemBlocks },
@@ -932,7 +945,7 @@
         const filled = blocks.filter(b => !b.empty);
         const none = blocks.filter(b => b.empty).map(b => b.title);
         return [
-            filled.length ? h("div", { class: "grid" }, filled.map(b => card(b.title, b.content, b.wide))) : null,
+            filled.length ? h("div", { class: "grid" }, filled.map(b => card(b.title, b.content, b.wide, b.downloads))) : null,
             none.length ? h("p", { class: "hint" }, `${period().days ? "Geen data in deze periode" : "Nog geen data"}: ${none.join(", ")}.`) : null,
         ].filter(Boolean);
     }
@@ -965,7 +978,8 @@
             afkBlock,
             movementBlock(stats),
             connectionBlock(stats.client),
-            { title: "Laatste sessies", content: sessionTable(detail.sessions || []), wide: true },
+            { title: "Laatste sessies", content: sessionTable(detail.sessions || []), wide: true,
+                downloads: [csv("sessions", "Alle sessies (CSV)", detail.player.uuid)] },
         ];
     }
 

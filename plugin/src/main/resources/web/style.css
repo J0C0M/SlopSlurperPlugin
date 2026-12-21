@@ -140,6 +140,10 @@ a { color: inherit; }
 
 h1 { font-size: 24px; margin: 0 0 4px; }
 h2 { font-size: 16px; margin: 0 0 14px; }
+.card-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 16px; }
+.downloads { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-bottom: 14px; font-size: 13px; line-height: 24px; }
+.downloads a { color: var(--accent); }
+.downloads a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .subtitle { color: var(--muted); margin: 0 0 20px; }
 
 .back {
