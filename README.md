@@ -231,11 +231,13 @@ Wil je een test beginnen met lege data, bijvoorbeeld voor bots die je hebt aange
 
 - **In-game:** `/blockstats` toont hoeveel blokken je gebroken en geplaatst hebt, en je top 10. `/blockstats <speler>` doet dat voor een ander (alleen voor op).
 - **Dashboard:** zodra de server draait, open je **http://localhost:8080/**.
-  - **Overzicht:** kerncijfers van de hele server, met tabbladen Spelers, Activiteit (speeltijd per dag, AFK, afstand), Blokken, Gevecht (ook de laatste doden met plek), Items, Crafting, Voortgang (XP en advancements), Dieren, Wereld (portalen en teleports), Sociaal (chat, commando's, handel en wie samen speelt) en Server (TPS, spelers online, weer, dag of nacht, en welke clients, talen en ping spelers hebben).
+  - **Overzicht:** kerncijfers van de hele server, met tabbladen Spelers, Terugkeer, Activiteit (speeltijd per dag, AFK, afstand), Blokken, Gevecht (ook de laatste doden met plek), Items, Crafting, Voortgang (XP en advancements), Dieren, Wereld (portalen en teleports), Sociaal (chat, commando's, handel en wie samen speelt) en Server (TPS, spelers online, weer, dag of nacht, en welke clients, talen en ping spelers hebben).
   - **Tijdsbesteding** (overzicht en per speler): waar de tijd naartoe gaat (mijnen, bouwen, verkennen, AFK, ...), op welk uur van de dag, per dag, en op het overzicht alle spelers naast elkaar. Komt uit de indeling per minuut hieronder; elke activiteit heeft een vaste kleur, gekozen zodat ook kleurenblinden de buren in een stapel uit elkaar houden. Onder de grafiek per dag staat dezelfde data als tabel.
   - **Per speler:** verdeeld over de tabbladen Activiteit, Tijdsbesteding, Blokken, Gevecht, Items, Crafting, Voortgang, Dieren, Sociaal en Locaties: speeltijd en AFK, de laatste sessies, activiteit per dag en per uur, blokken, gereedschap, gedode mobs en spelers, doodsoorzaken, schade, genezing, eten, crafting, smelten, enchanten, aambeeld, brouwen, en uit de posities: tijd per wereld en biome, ondergronds of bovengronds, tijd in voertuigen en met wie de speler het meest speelt, plus zijn client, taal en ping (Activiteit).
   - **3D-kaart:** één pagina met twee weergaven, te kiezen met de tabbladen bovenaan. **Gebroken blokken (3D)** is de BlueMap-kaart (zie hieronder). **Tijd per chunk (2D)** laat zien waar spelers hun tijd doorbrengen, per wereld en voor iedereen of één speler. Je kunt zoomen (scrollen of knoppen) en slepen. Op de achtergrond staat een platte kaart van de wereld, als BlueMap geïnstalleerd is en de wereld gerenderd heeft; anders zie je alleen het raster.
-  - **Toon:** bovenaan kies je echte spelers (standaard), bots of iedereen (zie [Testbots](#testbots)). Je browser onthoudt de keuze.
+  - **Periode:** bovenaan kies je vandaag, 7 dagen (standaard), 30 dagen of alles. Alle cijfers, lijsten, grafieken en de 2D-kaart gaan dan over die periode; alleen de 3D-kaart telt altijd alles. De percentages vergelijken met de periode ervoor, tot hetzelfde tijdstip: vandaag om 15:00 dus met gisteren tot 15:00. Een sessie die half in de periode valt, telt voor dat stuk mee (AFK naar verhouding).
+  - **Terugkeer** (overzicht): nieuwe en terugkerende spelers in de periode, hoeveel spelers na 1, 7 en 30 dagen nog spelen, en over spelers die minstens 7 dagen weg zijn: hoelang ze speelden, wat ze het laatst deden en of ze net doodgingen. De laatste twee gaan over alle spelers sinds het begin.
+  - **Toon:** bovenaan kies je echte spelers (standaard), bots of iedereen (zie [Testbots](#testbots)). Je browser onthoudt de keuze, net als de periode.
   - De pagina ververst elke 10 seconden.
 
 Het dashboard is standaard alleen bereikbaar vanaf je eigen pc. De poort en het adres stel je in via `run/plugins/SlopSlurperPlugin/config.yml`.
@@ -261,17 +263,20 @@ Het dashboard haalt alles uit een JSON-API. Wil je later een andere frontend of 
 |---|---|
 | `GET /api/overview` | Totalen (blokken, kills, doden, speeltijd), top-blokken, top-mobs, doodsoorzaken en meest actieve spelers |
 | `GET /api/players` | Alle spelers met hun totalen, speeltijd en laatst actief |
-| `GET /api/players/{uuid}?days=14` | Details van één speler, met activiteit per uur over de laatste N dagen en `places` (tijd per wereld, biome, voertuig en met wie, in ms), `health` (schade en genezing in levenspunten, eten) en `crafting` |
+| `GET /api/players/{uuid}` | Details van één speler, met activiteit per uur en `places` (tijd per wereld, biome, voertuig en met wie, in ms), `health` (schade en genezing in levenspunten, eten) en `crafting` |
 | `GET /api/heatmap[?player={uuid}]` | Gebroken blokken per chunk (wereld, chunk x/z, aantal, min/max y) |
 | `GET /api/heatmap/positions[?player={uuid}&world={naam}]` | Doorgebrachte tijd per chunk (wereld, chunk x/z, tijd in ms), uit de positie-samples |
-| `GET /api/activity[?days=14]` | Tijd per activiteit (ms): totaal, per uur (UTC) en per speler, plus `classifiedUntil` (tot waar ingedeeld is) |
-| `GET /api/players/{uuid}/activity[?days=14]` | Hetzelfde voor één speler, zonder de verdeling per speler |
-| `GET /api/stats[?player={uuid}&days=14]` | Sessies, blokken per uur, gebruikte blokken, gevecht, doden met plek, items, crafting, voortgang, dieren, wereldwissels en teleports, handel en opslag, chat en commando's (aantallen), wie samen speelt (alleen serverbreed) en geschatte afstand, voor één speler of de hele server |
+| `GET /api/activity` | Tijd per activiteit (ms): totaal, per uur (UTC) en per speler, plus `classifiedUntil` (tot waar ingedeeld is) |
+| `GET /api/players/{uuid}/activity` | Hetzelfde voor één speler, zonder de verdeling per speler |
+| `GET /api/stats[?player={uuid}]` | Sessies, blokken per uur, gebruikte blokken, gevecht, doden met plek, items, crafting, voortgang, dieren, wereldwissels en teleports, handel en opslag, chat en commando's (aantallen), wie samen speelt (alleen serverbreed) en geschatte afstand, voor één speler of de hele server |
 | `GET /api/map?world={naam}` en `/api/map/tile?world={naam}&lod=1&x=0&z=0` | Platte kaart van BlueMap: instellingen (JSON) en tegels (PNG). Zonder kaart 404, voor een niet-gerenderde tegel 204 |
-| `GET /api/server[?days=14]` | Per uur: gemiddelde en laagste TPS, MSPT en meeste spelers online; plus weer en dag/nacht in de overworld (ms), de laatste meting en `clients` (client, versie, taal en ping uit de laatste sessie per speler). Alleen `clients` volgt het filter `players=` |
+| `GET /api/server` | Per uur (minstens de laatste 24 uur): gemiddelde en laagste TPS, MSPT en meeste spelers online; plus weer en dag/nacht in de overworld (ms), de laatste meting en `clients` (client, versie, taal en ping uit de laatste sessie per speler). Alleen `clients` volgt het filter `players=` |
+| `GET /api/retention` | Actieve, nieuwe en terugkerende spelers in de periode. Over alle spelers: wie terugkwam na 1, 7 en 30 dagen, en wie stopte met speeltijd en laatste bezigheid |
 | `GET /api/config` | Instellingen voor de frontend, bijvoorbeeld of de 3D-kaart beschikbaar is |
 
-`overview`, `players`, `stats`, `activity` en beide heatmaps accepteren `players=real` (alleen echte spelers), `players=bots` of `players=all` (standaard). Elke speler heeft een veld `bot`.
+**Periode:** geef `from` en `to` mee in epoch-milliseconden (`to` telt zelf niet mee en mag weg), of `days=14` voor de laatste 14 dagen. Zonder periode tellen `overview`, `players`, `heatmap/positions` en `retention` alles, en `players/{uuid}`, `stats`, `activity` en `server` de laatste 14 dagen. `heatmap` (gebroken blokken) telt altijd alles.
+
+`overview`, `players`, `stats`, `activity`, `retention` en beide heatmaps accepteren `players=real` (alleen echte spelers), `players=bots` of `players=all` (standaard). Elke speler heeft een veld `bot`.
 
 ### Opbouw
 

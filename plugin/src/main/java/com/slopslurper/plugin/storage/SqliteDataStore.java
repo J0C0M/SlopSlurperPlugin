@@ -8,6 +8,7 @@ import com.slopslurper.plugin.storage.stats.Overview;
 import com.slopslurper.plugin.storage.stats.PlayerDetail;
 import com.slopslurper.plugin.storage.stats.PlayerSummary;
 import com.slopslurper.plugin.storage.stats.PositionHeat;
+import com.slopslurper.plugin.storage.stats.Retention;
 import com.slopslurper.plugin.storage.stats.ServerStats;
 import com.slopslurper.plugin.storage.stats.Stats;
 
@@ -394,7 +395,7 @@ public final class SqliteDataStore implements DataStore {
     @Override
     public CompletableFuture<BlockStats> getBlockStats(UUID player, int limit) {
         String id = player.toString();
-        Scope who = new Scope(id, PlayerFilter.ALL);
+        Scope who = new Scope(id, PlayerFilter.ALL, Period.ALL);
         return query(() -> {
             long total = countOf(EventTypes.BLOCK_BREAK, who);
             long placed = countOf(EventTypes.BLOCK_PLACE, who);
@@ -405,17 +406,15 @@ public final class SqliteDataStore implements DataStore {
     }
 
     @Override
-    public CompletableFuture<Overview> getOverview(int limit, PlayerFilter filter) {
+    public CompletableFuture<Overview> getOverview(int limit, PlayerFilter filter, Period period) {
         return query(() -> {
-            Scope who = new Scope(null, filter);
+            Scope who = new Scope(null, filter, period);
             long players = single("SELECT COUNT(DISTINCT player_uuid) FROM events WHERE player_uuid IS NOT NULL"
-                    + filter.and("player_uuid"));
-            long playtime = single("SELECT COALESCE(SUM(" + SESSION_DURATION + "), 0) FROM sessions WHERE 1 = 1"
-                    + filter.and("player_uuid"));
-            long afk = single("SELECT COALESCE(SUM(afk_ms), 0) FROM sessions WHERE 1 = 1"
-                    + filter.and("player_uuid"));
+                    + who.and());
+            long playtime = playtime(who);
+            long afk = afk(who);
             List<PlayerSummary> topPlayers = summaries(
-                    playerSummarySql(false, filter) + " ORDER BY playtime DESC, total DESC LIMIT ?", limit);
+                    playerSummarySql(false, filter, period) + " ORDER BY playtime DESC, total DESC LIMIT ?", limit);
             return new Overview(
                     countOf(EventTypes.BLOCK_BREAK, who),
                     countOf(EventTypes.BLOCK_PLACE, who),
@@ -432,29 +431,35 @@ public final class SqliteDataStore implements DataStore {
     }
 
     @Override
-    public CompletableFuture<List<PlayerSummary>> getPlayers(PlayerFilter filter) {
-        return query(() -> summaries(playerSummarySql(false, filter) + " ORDER BY playtime DESC, total DESC"));
+    public CompletableFuture<List<PlayerSummary>> getPlayers(PlayerFilter filter, Period period) {
+        return query(() -> summaries(playerSummarySql(false, filter, period) + " ORDER BY playtime DESC, total DESC"));
     }
 
     @Override
-    public CompletableFuture<Optional<PlayerDetail>> getPlayer(UUID player, int limit, long activitySince) {
+    public CompletableFuture<Optional<PlayerDetail>> getPlayer(UUID player, int limit, Period period) {
         String id = player.toString();
-        Scope who = new Scope(id, PlayerFilter.ALL);
+        Scope who = new Scope(id, PlayerFilter.ALL, period);
         return query(() -> {
-            List<PlayerSummary> found = summaries(playerSummarySql(true, PlayerFilter.ALL), id);
-            if (found.isEmpty()) {
-                return Optional.empty();
+            List<PlayerSummary> found = summaries(playerSummarySql(true, PlayerFilter.ALL, period), id);
+            if (found.isEmpty()) { // bestaat de speler niet, of deed hij alleen niets in deze periode?
+                List<PlayerSummary> ever = summaries(playerSummarySql(true, PlayerFilter.ALL, Period.ALL), id);
+                if (ever.isEmpty()) {
+                    return Optional.empty();
+                }
+                PlayerSummary p = ever.get(0);
+                found = List.of(new PlayerSummary(p.uuid(), p.name(), 0, 0, 0, 0, 0, p.lastActive(),
+                        playtime(who), afk(who), sessionCount(who), p.bot()));
             }
             List<CountEntry> tools = counts(
-                    "SELECT item, COUNT(*) AS n " + BREAKS + " AND player_uuid = ? GROUP BY item ORDER BY n DESC LIMIT ?",
-                    id, limit);
+                    "SELECT item, COUNT(*) AS n " + BREAKS + who.and() + " GROUP BY item ORDER BY n DESC LIMIT ?",
+                    who.args(limit));
             List<CountEntry> worlds = counts(
-                    "SELECT world, COUNT(*) AS n " + BREAKS + " AND player_uuid = ? GROUP BY world ORDER BY n DESC", id);
+                    "SELECT world, COUNT(*) AS n " + BREAKS + who.and() + " GROUP BY world ORDER BY n DESC", who.args());
 
             List<PlayerDetail.ActivityBucket> activity = new ArrayList<>();
             try (PreparedStatement ps = prepare(
                     "SELECT (created_at / 3600000) * 3600000 AS hour, COUNT(*) " + BREAKS
-                            + " AND player_uuid = ? AND created_at >= ? GROUP BY hour ORDER BY hour", id, activitySince);
+                            + who.and() + " GROUP BY hour ORDER BY hour", who.args());
                  ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     activity.add(new PlayerDetail.ActivityBucket(rs.getLong(1), rs.getLong(2)));
@@ -463,7 +468,7 @@ public final class SqliteDataStore implements DataStore {
             List<PlayerDetail.SessionInfo> recent = new ArrayList<>();
             try (PreparedStatement ps = prepare(
                     "SELECT started_at, ended_at, " + SESSION_DURATION + ", afk_ms, end_reason FROM sessions "
-                            + "WHERE player_uuid = ? ORDER BY started_at DESC LIMIT ?", id, limit);
+                            + "WHERE 1 = 1" + who.andSession() + " ORDER BY started_at DESC LIMIT ?", who.args(limit));
                  ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     long ended = rs.getLong(2);
@@ -480,7 +485,7 @@ public final class SqliteDataStore implements DataStore {
                     topSubtypes(EventTypes.PVP_KILL, who, limit),
                     topSubtypes(EventTypes.DEATH, who, limit),
                     topSubtypes(EventTypes.FISH, who, limit),
-                    activity, recent, places(id, limit),
+                    activity, recent, places(who, limit),
                     health(who, limit), crafting(who, limit)));
         });
     }
@@ -503,13 +508,13 @@ public final class SqliteDataStore implements DataStore {
     }
 
     /** Waar de speler zijn tijd doorbrengt, uit {@code position_samples}. */
-    private PlayerDetail.Places places(String id, int limit) throws SQLException {
+    private PlayerDetail.Places places(Scope who, int limit) throws SQLException {
         long sampled = 0, underground = 0, surface = 0, withOthers = 0;
         try (PreparedStatement ps = prepare("SELECT COALESCE(SUM(interval_ms), 0), "
                 + "COALESCE(SUM(CASE WHEN underground = 1 THEN interval_ms END), 0), "
                 + "COALESCE(SUM(CASE WHEN underground = 0 THEN interval_ms END), 0), "
                 + "COALESCE(SUM(CASE WHEN nearby_count > 0 THEN interval_ms END), 0) "
-                + "FROM position_samples WHERE player_uuid = ?", id);
+                + "FROM position_samples WHERE 1 = 1" + who.and(), who.args());
              ResultSet rs = ps.executeQuery()) {
             if (rs.next()) {
                 sampled = rs.getLong(1);
@@ -518,20 +523,20 @@ public final class SqliteDataStore implements DataStore {
                 withOthers = rs.getLong(4);
             }
         }
-        String time = "SUM(interval_ms) AS t FROM position_samples WHERE player_uuid = ?";
-        List<CountEntry> worlds = counts("SELECT world, " + time + " GROUP BY world ORDER BY t DESC", id);
+        String time = "SUM(interval_ms) AS t FROM position_samples WHERE 1 = 1" + who.and();
+        List<CountEntry> worlds = counts("SELECT world, " + time + " GROUP BY world ORDER BY t DESC", who.args());
         List<CountEntry> biomes = counts("SELECT biome, " + time
-                + " AND biome IS NOT NULL GROUP BY biome ORDER BY t DESC LIMIT ?", id, limit);
+                + " AND biome IS NOT NULL GROUP BY biome ORDER BY t DESC LIMIT ?", who.args(limit));
         List<CountEntry> vehicles = counts("SELECT vehicle, " + time
-                + " AND vehicle IS NOT NULL GROUP BY vehicle ORDER BY t DESC LIMIT ?", id, limit);
+                + " AND vehicle IS NOT NULL GROUP BY vehicle ORDER BY t DESC LIMIT ?", who.args(limit));
         // nearby is een JSON-array met UUIDs; de naam is die van het laatste event van die speler
         List<CountEntry> companions = counts("""
                 SELECT COALESCE((SELECT e.player_name FROM events e WHERE e.player_uuid = j.value
                                  ORDER BY e.created_at DESC LIMIT 1), j.value) AS name,
                        SUM(p.interval_ms) AS t
                 FROM position_samples p, json_each(p.nearby) j
-                WHERE p.player_uuid = ? AND p.nearby IS NOT NULL
-                GROUP BY j.value ORDER BY t DESC LIMIT ?""", id, limit);
+                WHERE p.nearby IS NOT NULL""" + who.and()
+                + " GROUP BY j.value ORDER BY t DESC LIMIT ?", who.args(limit));
         return new PlayerDetail.Places(sampled, underground, surface, withOthers, worlds, biomes, vehicles, companions);
     }
 
@@ -555,9 +560,9 @@ public final class SqliteDataStore implements DataStore {
     }
 
     @Override
-    public CompletableFuture<List<PositionHeat>> getPositionHeatmap(UUID player, String world, PlayerFilter filter) {
+    public CompletableFuture<List<PositionHeat>> getPositionHeatmap(UUID player, String world, PlayerFilter filter, Period period) {
         List<Object> params = new ArrayList<>();
-        String where = " WHERE 1 = 1" + filter.and("player_uuid");
+        String where = " WHERE 1 = 1" + filter.and("player_uuid") + period.and("created_at");
         if (player != null) {
             where += " AND player_uuid = ?";
             params.add(player.toString());
@@ -580,39 +585,30 @@ public final class SqliteDataStore implements DataStore {
     }
 
     @Override
-    public CompletableFuture<ActivityStats> getActivity(UUID player, long since, PlayerFilter filter) {
-        Scope who = new Scope(player == null ? null : player.toString(), filter);
-        String from = " FROM activity_minutes WHERE minute >= ?";
+    public CompletableFuture<ActivityStats> getActivity(UUID player, Period period, PlayerFilter filter) {
+        Scope who = new Scope(player == null ? null : player.toString(), filter, period);
+        String from = " FROM activity_minutes WHERE 1 = 1" + who.andOn("minute");
         return query(() -> {
-            List<CountEntry> totals = counts("SELECT activity, COUNT(*) * 60000 AS t" + from + who.and()
-                    + " GROUP BY activity ORDER BY t DESC", args(since, who));
+            List<CountEntry> totals = counts("SELECT activity, COUNT(*) * 60000 AS t" + from
+                    + " GROUP BY activity ORDER BY t DESC", who.args());
             List<ActivityStats.Hour> hours = new ArrayList<>();
             try (PreparedStatement ps = prepare("SELECT (minute / 3600000) * 3600000 AS hour, activity, COUNT(*) * 60000"
-                    + from + who.and() + " GROUP BY hour, activity ORDER BY hour", args(since, who));
+                    + from + " GROUP BY hour, activity ORDER BY hour", who.args());
                  ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     hours.add(new ActivityStats.Hour(rs.getLong(1), rs.getString(2), rs.getLong(3)));
                 }
             }
-            List<ActivityStats.Player> players = player == null ? activityPerPlayer(from, who, since) : List.of();
+            List<ActivityStats.Player> players = player == null ? activityPerPlayer(from, who) : List.of();
             long until = single("SELECT COALESCE(MAX(classified_until), 0) FROM activity_progress");
             return new ActivityStats(totals, hours, players, until);
         });
     }
 
-    /** {@code since}, gevolgd door de parameter van de scope. */
-    private static Object[] args(long since, Scope who) {
-        Object[] rest = who.args();
-        Object[] all = new Object[rest.length + 1];
-        all[0] = since;
-        System.arraycopy(rest, 0, all, 1, rest.length);
-        return all;
-    }
-
-    private List<ActivityStats.Player> activityPerPlayer(String from, Scope who, long since) throws SQLException {
+    private List<ActivityStats.Player> activityPerPlayer(String from, Scope who) throws SQLException {
         Map<String, List<CountEntry>> perPlayer = new LinkedHashMap<>();
-        try (PreparedStatement ps = prepare("SELECT player_uuid, activity, COUNT(*) * 60000 AS t" + from + who.and()
-                + " GROUP BY player_uuid, activity ORDER BY player_uuid, t DESC", args(since, who));
+        try (PreparedStatement ps = prepare("SELECT player_uuid, activity, COUNT(*) * 60000 AS t" + from
+                + " GROUP BY player_uuid, activity ORDER BY player_uuid, t DESC", who.args());
              ResultSet rs = ps.executeQuery()) {
             while (rs.next()) {
                 perPlayer.computeIfAbsent(rs.getString(1), k -> new ArrayList<>())
@@ -640,17 +636,15 @@ public final class SqliteDataStore implements DataStore {
     }
 
     @Override
-    public CompletableFuture<Stats> getStats(UUID player, int limit, long since, PlayerFilter filter) {
-        Scope who = new Scope(player == null ? null : player.toString(), filter);
+    public CompletableFuture<Stats> getStats(UUID player, int limit, Period period, PlayerFilter filter) {
+        Scope who = new Scope(player == null ? null : player.toString(), filter, period);
         return query(() -> {
-            String sessions = " FROM sessions WHERE 1 = 1" + who.and();
-            Object[] args = who.args();
             return new Stats(
-                    single("SELECT COUNT(*)" + sessions, args),
-                    single("SELECT COALESCE(SUM(" + SESSION_DURATION + "), 0)" + sessions, args),
-                    single("SELECT COALESCE(SUM(afk_ms), 0)" + sessions, args),
-                    intervals(who, since),
-                    blocksPerHour(who, since),
+                    sessionCount(who),
+                    playtime(who),
+                    afk(who),
+                    intervals(who),
+                    blocksPerHour(who),
                     topSubtypes(EventTypes.MOB_KILL, who, limit),
                     topSubtypes(EventTypes.PVP_KILL, who, limit),
                     topSubtypes(EventTypes.DEATH, who, limit),
@@ -693,19 +687,36 @@ public final class SqliteDataStore implements DataStore {
                             single("SELECT COALESCE(SUM(value), 0) FROM events WHERE type = '" + EventTypes.CHAT + "'"
                                     + who.and(), who.args()),
                             topValues(EventTypes.COMMAND, who, limit),
-                            player == null ? pairs(filter, limit) : null));
+                            player == null ? pairs(filter, period, limit) : null));
         });
     }
 
-    /** Over wie een query gaat: één speler, of ({@code player == null}) iedereen binnen het filter. */
-    private record Scope(String player, PlayerFilter filter) {
+    /**
+     * Over wie en wanneer een query gaat: één speler, of ({@code player == null}) iedereen binnen
+     * het filter, in een periode.
+     */
+    private record Scope(String player, PlayerFilter filter, Period period) {
 
         /** SQL-voorwaarde, inclusief voorafgaande {@code AND}; parameters via {@link #args}. */
         String and() {
+            return andOn("created_at");
+        }
+
+        /** Als {@link #and()}, voor een tabel met een andere tijdkolom. */
+        String andOn(String timeColumn) {
+            return andPlayer() + period.and(timeColumn);
+        }
+
+        /** Als {@link #and()}, voor de tabel {@code sessions}. */
+        String andSession() {
+            return andPlayer() + period.andSession();
+        }
+
+        private String andPlayer() {
             return (player == null ? "" : " AND player_uuid = ?") + filter.and("player_uuid");
         }
 
-        /** De parameter van {@link #and()}, gevolgd door {@code rest}. */
+        /** De parameter van de voorwaarden hierboven, gevolgd door {@code rest}. */
         Object[] args(Object... rest) {
             List<Object> all = new ArrayList<>(List.of(rest));
             if (player != null) {
@@ -720,11 +731,11 @@ public final class SqliteDataStore implements DataStore {
         return prepare(select + who.and() + rest, who.args(params));
     }
 
-    private List<Stats.Interval> intervals(Scope who, long since) throws SQLException {
+    private List<Stats.Interval> intervals(Scope who) throws SQLException {
         List<Stats.Interval> result = new ArrayList<>();
-        try (PreparedStatement ps = prepareFor(who,
-                "SELECT started_at, COALESCE(ended_at, last_seen_at) AS until, afk_ms FROM sessions WHERE 1 = 1",
-                " AND COALESCE(ended_at, last_seen_at) >= ? ORDER BY started_at", since);
+        try (PreparedStatement ps = prepare(
+                "SELECT started_at, COALESCE(ended_at, last_seen_at) AS until, afk_ms FROM sessions WHERE 1 = 1"
+                        + who.andSession() + " ORDER BY started_at", who.args());
              ResultSet rs = ps.executeQuery()) {
             while (rs.next()) {
                 result.add(new Stats.Interval(rs.getLong(1), rs.getLong(2), rs.getLong(3)));
@@ -733,13 +744,13 @@ public final class SqliteDataStore implements DataStore {
         return result;
     }
 
-    private List<Stats.BlockBucket> blocksPerHour(Scope who, long since) throws SQLException {
+    private List<Stats.BlockBucket> blocksPerHour(Scope who) throws SQLException {
         List<Stats.BlockBucket> result = new ArrayList<>();
         try (PreparedStatement ps = prepareFor(who,
                 "SELECT (created_at / 3600000) * 3600000 AS hour, "
                         + "SUM(type = '" + EventTypes.BLOCK_BREAK + "'), SUM(type = '" + EventTypes.BLOCK_PLACE + "') "
                         + "FROM events WHERE type IN ('" + EventTypes.BLOCK_BREAK + "', '" + EventTypes.BLOCK_PLACE + "')",
-                " AND created_at >= ? GROUP BY hour ORDER BY hour", since);
+                " GROUP BY hour ORDER BY hour");
              ResultSet rs = ps.executeQuery()) {
             while (rs.next()) {
                 result.add(new Stats.BlockBucket(rs.getLong(1), rs.getLong(2), rs.getLong(3)));
@@ -825,7 +836,28 @@ public final class SqliteDataStore implements DataStore {
     }
 
     @Override
-    public CompletableFuture<ServerStats> getServerStats(long since, PlayerFilter filter) {
+    public CompletableFuture<Retention> getRetention(int limit, PlayerFilter filter, Period period) {
+        return query(() -> new RetentionReport(connection).build(filter, period, System.currentTimeMillis(), limit));
+    }
+
+    private long sessionCount(Scope who) throws SQLException {
+        return single("SELECT COUNT(*) FROM sessions WHERE 1 = 1" + who.andSession(), who.args());
+    }
+
+    private long playtime(Scope who) throws SQLException {
+        return single("SELECT COALESCE(SUM(" + who.period().played() + "), 0) FROM sessions WHERE 1 = 1"
+                + who.andSession(), who.args());
+    }
+
+    private long afk(Scope who) throws SQLException {
+        return single("SELECT COALESCE(SUM(" + who.period().afk() + "), 0) FROM sessions WHERE 1 = 1"
+                + who.andSession(), who.args());
+    }
+
+    @Override
+    public CompletableFuture<ServerStats> getServerStats(Period period, PlayerFilter filter) {
+        // De grafieken per uur tonen altijd 24 uur, ook als de periode (vandaag) korter is
+        long since = Math.min(period.from(), System.currentTimeMillis() - TimeUnit.HOURS.toMillis(24));
         return query(() -> {
             List<ServerStats.Hour> hours = new ArrayList<>();
             try (PreparedStatement ps = prepare("SELECT (created_at / 3600000) * 3600000 AS hour, AVG(tps), MIN(tps), "
@@ -837,14 +869,14 @@ public final class SqliteDataStore implements DataStore {
                 }
             }
             // Per meting de toestand van de overworld; elke meting telt voor interval_ms
-            String overworld = "FROM server_samples s, json_each(s.worlds) w WHERE s.created_at >= ? "
-                    + "AND json_extract(w.value, '$.name') = 'world'";
+            String overworld = "FROM server_samples s, json_each(s.worlds) w WHERE json_extract(w.value, '$.name') = 'world'"
+                    + period.and("s.created_at");
             List<CountEntry> weather = counts("SELECT CASE WHEN json_extract(w.value, '$.thunder') THEN 'THUNDER' "
                     + "WHEN json_extract(w.value, '$.storm') THEN 'RAIN' ELSE 'CLEAR' END AS kind, SUM(s.interval_ms) AS t "
-                    + overworld + " GROUP BY kind ORDER BY t DESC", since);
+                    + overworld + " GROUP BY kind ORDER BY t DESC");
             // Nacht volgens Minecraft: van 13000 tot 23000 ticks (dan spawnen er monsters)
             List<CountEntry> daylight = counts("SELECT CASE WHEN json_extract(w.value, '$.time') % 24000 BETWEEN 13000 AND 22999 "
-                    + "THEN 'NIGHT' ELSE 'DAY' END AS part, SUM(s.interval_ms) AS t " + overworld + " GROUP BY part ORDER BY t DESC", since);
+                    + "THEN 'NIGHT' ELSE 'DAY' END AS part, SUM(s.interval_ms) AS t " + overworld + " GROUP BY part ORDER BY t DESC");
             ServerStats.Latest latest = null;
             try (PreparedStatement ps = prepare("SELECT created_at, tps, mspt, players_online FROM server_samples "
                     + "ORDER BY created_at DESC LIMIT 1"); ResultSet rs = ps.executeQuery()) {
@@ -910,7 +942,7 @@ public final class SqliteDataStore implements DataStore {
      * SQLite neemt bij één MAX() de "kale" kolom player_name uit dezelfde rij, dus dit is
      * de naam waarmee de speler het laatst actief was.
      */
-    private static String playerSummarySql(boolean singlePlayer, PlayerFilter filter) {
+    private static String playerSummarySql(boolean singlePlayer, PlayerFilter filter, Period period) {
         return "SELECT e.player_uuid, e.player_name, "
                 + countType(EventTypes.BLOCK_BREAK, "total") + ", "
                 + countType(EventTypes.BLOCK_PLACE, "placed") + ", "
@@ -920,12 +952,12 @@ public final class SqliteDataStore implements DataStore {
                 + "MAX(e.created_at), "
                 + "COALESCE(s.playtime, 0) AS playtime, COALESCE(s.afk, 0), COALESCE(s.cnt, 0) "
                 + "FROM events e LEFT JOIN ("
-                + "  SELECT player_uuid, SUM(" + SESSION_DURATION + ") AS playtime, SUM(afk_ms) AS afk, COUNT(*) AS cnt "
-                + "  FROM sessions GROUP BY player_uuid"
+                + "  SELECT player_uuid, SUM(" + period.played() + ") AS playtime, SUM(" + period.afk() + ") AS afk, COUNT(*) AS cnt "
+                + "  FROM sessions WHERE 1 = 1" + period.andSession() + " GROUP BY player_uuid"
                 + ") s ON s.player_uuid = e.player_uuid "
                 + "WHERE e.player_uuid IS NOT NULL"
                 + (singlePlayer ? " AND e.player_uuid = ?" : "")
-                + filter.and("e.player_uuid")
+                + filter.and("e.player_uuid") + period.and("e.created_at")
                 + " GROUP BY e.player_uuid";
     }
 
@@ -970,12 +1002,13 @@ public final class SqliteDataStore implements DataStore {
      * in de samples van allebei; we tellen alleen die van de speler met de kleinste UUID, anders telt
      * de tijd dubbel.
      */
-    private List<CountEntry> pairs(PlayerFilter filter, int limit) throws SQLException {
+    private List<CountEntry> pairs(PlayerFilter filter, Period period, int limit) throws SQLException {
         String name = "COALESCE((SELECT e.player_name FROM events e WHERE e.player_uuid = %s ORDER BY e.created_at DESC LIMIT 1), %s)";
         return counts("SELECT " + String.format(name, "p.player_uuid", "p.player_uuid") + " || ' + ' || "
                 + String.format(name, "j.value", "j.value") + " AS pair, SUM(p.interval_ms) AS t "
                 + "FROM position_samples p, json_each(p.nearby) j "
                 + "WHERE p.nearby IS NOT NULL AND p.player_uuid < j.value" + filter.and("p.player_uuid") + filter.and("j.value")
+                + period.and("p.created_at")
                 + " GROUP BY p.player_uuid, j.value ORDER BY t DESC LIMIT ?", limit);
     }
 

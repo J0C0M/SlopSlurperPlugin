@@ -50,6 +50,13 @@
             <version>5.11.4</version>
             <scope>test</scope>
         </dependency>
+        <!-- Zelfde versie als in Paper 1.21.11; op de server komt de driver van Paper zelf -->
+        <dependency>
+            <groupId>org.xerial</groupId>
+            <artifactId>sqlite-jdbc</artifactId>
+            <version>3.49.1.0</version>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>

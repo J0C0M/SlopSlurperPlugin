@@ -3,6 +3,7 @@ package com.slopslurper.plugin.web;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.slopslurper.plugin.storage.DataStore;
+import com.slopslurper.plugin.storage.Period;
 import com.slopslurper.plugin.storage.PlayerFilter;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -15,6 +16,7 @@ import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
@@ -33,16 +35,20 @@ import java.util.logging.Logger;
  * Endpoints:
  *   GET /api/overview              totalen, top-blokken, meest actieve spelers
  *   GET /api/players               alle spelers met hun totaal
- *   GET /api/players/{uuid}?days=N details van één speler (activiteit van de laatste N dagen)
+ *   GET /api/players/{uuid}        details van één speler
  *   GET /api/heatmap[?player=uuid] gebroken blokken per chunk
  *   GET /api/heatmap/positions[?player=uuid&world=naam] doorgebrachte tijd per chunk
- *   GET /api/stats[?player=uuid&days=N] sessies, doden, gevecht, items en beweging (speler of hele server)
+ *   GET /api/stats[?player=uuid] sessies, doden, gevecht, items en beweging (speler of hele server)
  *   GET /api/map?world=naam        instellingen van de platte kaart (404 als die er niet is)
  *   GET /api/map/tile?world=naam&lod=1&x=0&z=0  één kaarttegel als PNG
  *   De overzichten, heatmaps en stats accepteren ?players=all|real|bots (standaard all)
- *   GET /api/activity[?days=N]     tijd per activiteit, per uur en per speler
- *   GET /api/players/{uuid}/activity[?days=N] tijd per activiteit en per uur van één speler
- *   GET /api/server[?days=N]           TPS, spelers online, weer en dag/nacht per uur, en clients
+ *   Periode: ?from=ms&to=ms (epoch ms, to mag weg) of ?days=N. Zonder periode: alles bij overview,
+ *   players, heatmap/positions en retention, en de laatste 14 dagen bij de rest. De heatmap van
+ *   gebroken blokken telt altijd alles.
+ *   GET /api/activity              tijd per activiteit, per uur en per speler
+ *   GET /api/players/{uuid}/activity tijd per activiteit en per uur van één speler
+ *   GET /api/server                TPS, spelers online, weer en dag/nacht per uur, en clients
+ *   GET /api/retention             nieuwe en terugkerende spelers, en wie er stopte
  *   GET /api/config                instellingen voor de frontend (bijv. of de 3D-kaart beschikbaar is)
  */
 public final class WebServer {
@@ -50,6 +56,10 @@ public final class WebServer {
     private static final int TOP_SIZE = 10;
     private static final int DEFAULT_DAYS = 14;
     private static final int MAX_DAYS = 365;
+
+    /** Endpoints die zonder periode alles tellen in plaats van {@value #DEFAULT_DAYS} dagen. */
+    private static final Set<String> ALL_BY_DEFAULT = Set.of(
+            "/api/overview", "/api/players", "/api/heatmap/positions", "/api/retention");
 
     private static final Map<String, String> STATIC_FILES = Map.of(
             "/", "index.html",
@@ -125,6 +135,14 @@ public final class WebServer {
                 return;
             }
 
+            Period period;
+            try {
+                period = parsePeriod(exchange.getRequestURI(), ALL_BY_DEFAULT.contains(path));
+            } catch (IllegalArgumentException e) {
+                sendJson(exchange, 400, Map.of("error", "Ongeldige periode, gebruik from en to in epoch-milliseconden of days"));
+                return;
+            }
+
             if (path.equals("/api/config")) {
                 Map<String, Object> config = new java.util.HashMap<>();
                 config.put("blueMapEnabled", blueMapUrl != null);
@@ -144,23 +162,23 @@ public final class WebServer {
                     }
                 }
                 if (path.equals("/api/stats")) {
-                    long since = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(parseDays(exchange.getRequestURI()));
-                    sendJson(exchange, 200, await(store.getStats(player, TOP_SIZE, since, filter)));
+                    sendJson(exchange, 200, await(store.getStats(player, TOP_SIZE, period, filter)));
                 } else if (path.equals("/api/heatmap")) {
                     sendJson(exchange, 200, await(store.getBlockBreakHeatmap(player, filter)));
                 } else {
                     String world = queryParam(exchange.getRequestURI(), "world");
-                    sendJson(exchange, 200, await(store.getPositionHeatmap(player, world, filter)));
+                    sendJson(exchange, 200, await(store.getPositionHeatmap(player, world, filter, period)));
                 }
             } else if (path.equals("/api/server")) {
-                sendJson(exchange, 200, await(store.getServerStats(System.currentTimeMillis()
-                        - TimeUnit.DAYS.toMillis(parseDays(exchange.getRequestURI())), filter)));
+                sendJson(exchange, 200, await(store.getServerStats(period, filter)));
+            } else if (path.equals("/api/retention")) {
+                sendJson(exchange, 200, await(store.getRetention(TOP_SIZE, filter, period)));
             } else if (path.equals("/api/overview")) {
-                sendJson(exchange, 200, await(store.getOverview(TOP_SIZE, filter)));
+                sendJson(exchange, 200, await(store.getOverview(TOP_SIZE, filter, period)));
             } else if (path.equals("/api/players")) {
-                sendJson(exchange, 200, await(store.getPlayers(filter)));
+                sendJson(exchange, 200, await(store.getPlayers(filter, period)));
             } else if (path.equals("/api/activity")) {
-                sendJson(exchange, 200, await(store.getActivity(null, sinceDays(exchange.getRequestURI()), filter)));
+                sendJson(exchange, 200, await(store.getActivity(null, period, filter)));
             } else if (path.startsWith("/api/players/") && path.endsWith("/activity")) {
                 String id = path.substring("/api/players/".length(), path.length() - "/activity".length());
                 UUID uuid;
@@ -170,7 +188,7 @@ public final class WebServer {
                     sendJson(exchange, 400, Map.of("error", "Ongeldige UUID"));
                     return;
                 }
-                sendJson(exchange, 200, await(store.getActivity(uuid, sinceDays(exchange.getRequestURI()), PlayerFilter.ALL)));
+                sendJson(exchange, 200, await(store.getActivity(uuid, period, PlayerFilter.ALL)));
             } else if (path.startsWith("/api/players/")) {
                 UUID uuid;
                 try {
@@ -179,9 +197,7 @@ public final class WebServer {
                     sendJson(exchange, 400, Map.of("error", "Ongeldige UUID"));
                     return;
                 }
-                int days = parseDays(exchange.getRequestURI());
-                long since = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(days);
-                var detail = await(store.getPlayer(uuid, TOP_SIZE, since));
+                var detail = await(store.getPlayer(uuid, TOP_SIZE, period));
                 if (detail.isPresent()) {
                     sendJson(exchange, 200, detail.get());
                 } else {
@@ -265,9 +281,21 @@ public final class WebServer {
         return null;
     }
 
-    /** Begin van de periode uit {@code ?days=N} (standaard {@value #DEFAULT_DAYS} dagen). */
-    private static long sinceDays(URI uri) {
-        return System.currentTimeMillis() - TimeUnit.DAYS.toMillis(parseDays(uri));
+    /**
+     * De periode uit {@code ?from=ms&to=ms} of {@code ?days=N}. Zonder die parameters: alles, of de
+     * laatste {@value #DEFAULT_DAYS} dagen.
+     *
+     * @throws IllegalArgumentException als from of to geen getal is, of from niet voor to ligt
+     */
+    static Period parsePeriod(URI uri, boolean allByDefault) {
+        String from = queryParam(uri, "from"), to = queryParam(uri, "to");
+        if (from != null || to != null) {
+            return new Period(from == null ? 0 : Long.parseLong(from), to == null ? Long.MAX_VALUE : Long.parseLong(to));
+        }
+        if (allByDefault && queryParam(uri, "days") == null) {
+            return Period.ALL;
+        }
+        return Period.since(System.currentTimeMillis() - TimeUnit.DAYS.toMillis(parseDays(uri)));
     }
 
     private static int parseDays(URI uri) {

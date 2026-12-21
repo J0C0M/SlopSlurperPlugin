@@ -3,10 +3,10 @@
     "use strict";
 
     const REFRESH_MS = 10_000;
-    const DAYS = 14;
     const app = document.getElementById("app");
     const status = document.getElementById("status");
     const filter = document.getElementById("filter");
+    const periodSelect = document.getElementById("period");
     const nf = new Intl.NumberFormat("nl-NL");
 
     // ---------- Hulpfuncties ----------
@@ -36,13 +36,92 @@
     }
 
     const FILTER_KEY = "slopslurper-players";
-    try { // keuze van de vorige keer; zonder opslag gewoon echte spelers
-        const saved = localStorage.getItem(FILTER_KEY);
-        if ([...filter.options].some(o => o.value === saved)) filter.value = saved;
-    } catch { /* geen opslag beschikbaar */ }
+    const PERIOD_KEY = "slopslurper-period";
 
-    /** API-pad voor de spelers die bovenaan gekozen zijn. */
-    const filtered = path => `${path}?players=${filter.value}`;
+    /** Keuze van de vorige keer; zonder opslag de standaardkeuze. */
+    function restoreChoice(select, key, fallback) {
+        select.value = fallback;
+        try {
+            const saved = localStorage.getItem(key);
+            if ([...select.options].some(o => o.value === saved)) select.value = saved;
+        } catch { /* geen opslag beschikbaar */ }
+    }
+
+    function rememberChoice(select, key) {
+        try {
+            localStorage.setItem(key, select.value);
+        } catch { /* geen opslag: keuze geldt alleen nu */ }
+    }
+
+    restoreChoice(filter, FILTER_KEY, "real");
+    restoreChoice(periodSelect, PERIOD_KEY, "7");
+
+    // ---------- Periode ----------
+
+    /** days: aantal kalenderdagen inclusief vandaag; zonder days alles sinds het begin. */
+    const PERIODS = {
+        vandaag: { days: 1, text: "vandaag", previous: "gisteren" },
+        7: { days: 7, text: "laatste 7 dagen", previous: "de 7 dagen ervoor" },
+        30: { days: 30, text: "laatste 30 dagen", previous: "de 30 dagen ervoor" },
+        alles: { days: null, text: "sinds het begin" },
+    };
+    const period = () => PERIODS[periodSelect.value];
+
+    /** Middernacht, een aantal dagen vanaf vandaag. Via Date, zodat zomer- en wintertijd kloppen. */
+    function midnight(offset) {
+        const now = new Date();
+        return +new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset);
+    }
+
+    const currentRange = () => ({ from: period().days ? midnight(1 - period().days) : 0 });
+
+    /** Even lang ervoor, tot hetzelfde tijdstip: anders verliest een halve dag altijd van een hele. */
+    function previousRange() {
+        const to = new Date();
+        to.setDate(to.getDate() - period().days);
+        return { from: midnight(1 - 2 * period().days), to: +to };
+    }
+
+    /** API-pad met een periode en eventuele andere parameters. */
+    const ranged = (path, params = {}, range = currentRange()) => `${path}?${new URLSearchParams({ ...params, ...range })}`;
+
+    /** API-pad voor de spelers en de periode die bovenaan gekozen zijn. */
+    const filtered = (path, range) => ranged(path, { players: filter.value }, range);
+
+    const PREVIOUS_REFRESH_MS = 5 * 60_000; // de vorige periode verandert nauwelijks
+    let cachedPrevious = { key: null };
+
+    /** Data van de vorige periode, of null als er geen vorige is (alles). */
+    async function previousData(page, load) {
+        if (!period().days) return null;
+        const range = previousRange();
+        const key = `${page}-${range.from}`;
+        if (cachedPrevious.key !== key || Date.now() - cachedPrevious.at > PREVIOUS_REFRESH_MS) {
+            const data = await load(range);
+            cachedPrevious = { key, data, at: Date.now() };
+            return data;
+        }
+        return cachedPrevious.data;
+    }
+
+    /** Verschil met de vorige periode: 118 en 100 -> "+18%". Zonder bruikbaar percentage de oude waarde. */
+    function change(now, before, format = v => nf.format(v)) {
+        if (before == null || (!now && !before)) return null;
+        const pct = before ? Math.round(((now - before) / before) * 100) : Infinity;
+        if (pct > 999) return `was ${format(before)}`;
+        return pct === 0 ? "gelijk" : `${pct > 0 ? "+" : "−"}${Math.abs(pct)}%`;
+    }
+
+    /** Uitleg bij de percentages, of waarom ze er niet zijn. */
+    function comparisonHint(previous, hasData, firstSeen) {
+        if (!period().days) return null;
+        // Begon het meten pas halverwege de vorige periode, dan lijkt alles gegroeid
+        const incomplete = firstSeen > previousRange().from
+            ? ` Let op: er is pas data sinds ${dateTimeFmt.format(new Date(firstSeen))}, dus die periode is niet compleet.` : "";
+        return h("p", { class: "hint compare-hint" }, previous && hasData
+            ? `Percentages: vergeleken met ${period().previous}, tot hetzelfde tijdstip.${incomplete}`
+            : `Geen data van ${period().previous} om mee te vergelijken.`);
+    }
 
     const inFilter = p => filter.value === "all" || p.bot === (filter.value === "bots");
 
@@ -75,10 +154,13 @@
             (name || "?").charAt(0).toUpperCase());
     }
 
-    function kpi(label, value, sub) {
+    /** before: [waarde nu, waarde in de vorige periode, opmaak] */
+    function kpi(label, value, sub, before) {
+        const diff = before && change(...before);
         return h("div", { class: "kpi" },
             h("div", { class: "kpi-label" }, label),
-            h("div", { class: "kpi-value" }, value),
+            h("div", { class: "kpi-value" }, h("span", { class: "kpi-number" }, value),
+                diff ? h("span", { class: "kpi-change", title: `${period().previous}: ${(before[2] ?? (v => nf.format(v)))(before[1])}` }, diff) : null),
             sub ? h("div", { class: "kpi-sub" }, sub) : null);
     }
 
@@ -128,11 +210,11 @@
         if (!entries.length) return h("p", { class: "muted" }, emptyText);
         const max = Math.max(...entries.map(e => e.amount));
         return h("div", { class: "bars" }, entries.map(e =>
-            h("div", { class: "bar-row", title: `${labelFn(e.key)}: ${valueFn(e.amount)}` },
+            h("div", { class: "bar-row", title: `${labelFn(e.key)}: ${valueFn(e.amount, e.key)}` },
                 h("span", { class: "bar-label" }, labelFn(e.key)),
                 h("span", { class: "bar-track" },
                     h("span", { class: "bar-fill", style: `width:${(e.amount / max) * 100}%` })),
-                h("span", { class: "bar-value" }, valueFn(e.amount)))));
+                h("span", { class: "bar-value" }, valueFn(e.amount, e.key)))));
     }
 
     const asIs = key => key;
@@ -310,8 +392,8 @@
         return ACTIVITIES.filter(a => has.has(a.key));
     }
 
-    function activityPerDay(hours, days, shown) {
-        const points = lastDays(days).map(p => ({ ...p, values: shown.map(() => 0) }));
+    function activityPerBucket(hours, shown) {
+        const points = chartBuckets().map(p => ({ ...p, values: shown.map(() => 0) }));
         for (const b of hours) {
             const day = points.find(p => b.hourStart >= p.start && b.hourStart < p.end);
             const i = shown.findIndex(a => a.key === b.activity);
@@ -353,31 +435,33 @@
         if (!rows.length) return null;
         return h("details", { class: "table-view" }, h("summary", {}, "Als tabel"),
             h("div", { class: "table-wrap" }, h("table", { class: "static" },
-                h("thead", {}, h("tr", {}, h("th", {}, "Dag"), shown.map(a => h("th", { class: "num" }, a.label)))),
+                h("thead", {}, h("tr", {}, h("th", {}, capitalize(chartUnit())), shown.map(a => h("th", { class: "num" }, a.label)))),
                 h("tbody", {}, rows.map(p => h("tr", {}, h("td", {}, p.label),
                     p.values.map(v => h("td", { class: "num" }, v ? duration(v) : "–"))))))));
     }
 
     /** Blokken voor de tab Tijdsbesteding, voor de server of één speler. */
-    function timeBlocks(activity, players) {
+    function timeBlocks(activity, players, previous) {
         const shown = presentActivities(activity?.totals);
         if (!shown.length) {
             return [{ title: "Tijdsbesteding", wide: true, content: h("p", { class: "muted" },
-                "Nog niets ingedeeld. Elke online minuut krijgt een activiteit, met een paar minuten vertraging (AFK is pas na de AFK-time-out bekend).") }];
+                (period().days ? "Niets ingedeeld in deze periode. " : "Nog niets ingedeeld. ") + "Elke online minuut krijgt een activiteit, met een paar minuten vertraging (AFK is pas na de AFK-time-out bekend).") }];
         }
         const total = activity.totals.reduce((s, t) => s + t.amount, 0);
         const sorted = [...activity.totals].sort((a, b) => b.amount - a.amount);
-        const points = activityPerDay(activity.hours, DAYS, shown);
+        const points = activityPerBucket(activity.hours, shown);
         const until = activity.classifiedUntil
-            ? h("p", { class: "hint" }, `Ingedeeld tot ${new Intl.DateTimeFormat("nl-NL", { hour: "2-digit", minute: "2-digit" }).format(new Date(activity.classifiedUntil))}; de laatste minuten volgen nog.`)
+            ? h("p", { class: "hint block-hint" }, `Ingedeeld tot ${new Intl.DateTimeFormat("nl-NL", { hour: "2-digit", minute: "2-digit" }).format(new Date(activity.classifiedUntil))}; de laatste minuten volgen nog.`)
             : null;
+        const before = previous?.totals.length ? key => previous.totals.find(t => t.key === key)?.amount ?? 0 : () => null;
         const blocks = [
-            { title: `Waar gaat de tijd naartoe? (laatste ${DAYS} dagen)`, content: h("div", {},
-                barList(sorted, activityLabel, ms => `${duration(ms)} · ${percent(ms, total)}`), until) },
+            { title: `Waar gaat de tijd naartoe? (${period().text})`, content: h("div", {},
+                barList(sorted, activityLabel, (ms, key) => [`${duration(ms)} · ${percent(ms, total)}`,
+                    change(ms, before(key), duration)].filter(Boolean).join(" · ")), until) },
             { title: players ? "Wanneer doen spelers wat?" : "Wanneer doet deze speler wat?",
                 content: stackedChart(activityPerHourOfDay(activity.hours, shown), shown, 3) },
-            { title: `Tijdsbesteding per dag (laatste ${DAYS} dagen)`, wide: true,
-                content: h("div", {}, stackedChart(points, shown, 2), activityTable(points, shown)) },
+            { title: chartTitle("Tijdsbesteding"), wide: true,
+                content: h("div", {}, stackedChart(points, shown, chartLabelEvery()), activityTable(points, shown)) },
         ];
         if (players?.length) {
             blocks.push({ title: "Spelers vergelijken", wide: true, content: h("div", {},
@@ -395,20 +479,52 @@
         return blocks;
     }
 
-    /** De laatste N dagen als [{start, end, label, values: [0, 0]}], in de tijdzone van de kijker. */
-    function lastDays(days) {
+    /** Begin van de grafieken bij "alles": het eerste moment met data. Gezet bij het laden van een pagina. */
+    let chartStart = null;
+
+    function setChartStart(stats, activity) {
+        const first = [stats?.intervals[0]?.start, stats?.blocks[0]?.hourStart, activity?.hours[0]?.hourStart].filter(Boolean);
+        chartStart = first.length ? Math.min(...first) : Date.now();
+    }
+
+    const MAX_DAY_BUCKETS = 60;
+
+    /** Aantal dagen in de grafieken, inclusief vandaag. */
+    function chartDays() {
+        if (period().days) return period().days;
+        const first = new Date(chartStart ?? Date.now());
+        first.setHours(0, 0, 0, 0);
+        return Math.round((midnight(0) - first) / 86_400_000) + 1; // afronden: niet elke dag heeft 24 uur
+    }
+
+    /** "uur" voor één dag, "week" als dagen te smal worden, anders "dag". */
+    const chartUnit = () => chartDays() === 1 ? "uur" : chartDays() > MAX_DAY_BUCKETS ? "week" : "dag";
+    const chartTitle = what => `${what} per ${chartUnit()} (${period().text})`;
+    const chartLabelEvery = () => chartUnit() === "uur" ? 3 : Math.max(1, Math.ceil(chartBuckets().length / 10));
+    const capitalize = text => text.charAt(0).toUpperCase() + text.slice(1);
+
+    /** De kolommen van een grafiek over de periode: [{start, end, label, values: [0, 0]}], in de tijdzone van de kijker. */
+    function chartBuckets() {
+        const unit = chartUnit(), days = chartDays();
+        if (unit === "uur") {
+            const now = new Date();
+            const hour = i => +new Date(now.getFullYear(), now.getMonth(), now.getDate(), i);
+            return Array.from({ length: 24 }, (_, i) => ({ start: hour(i), end: hour(i + 1),
+                label: String(i).padStart(2, "0"), values: [0, 0] }));
+        }
         const fmt = new Intl.DateTimeFormat("nl-NL", { day: "numeric", month: "short" });
-        const today = new Date();
-        return Array.from({ length: days }, (_, i) => {
-            // via Date, zodat dagen met wintertijd of zomertijd (23 of 25 uur) kloppen
-            const at = offset => new Date(today.getFullYear(), today.getMonth(), today.getDate() - days + 1 + i + offset);
-            return { start: +at(0), end: +at(1), label: fmt.format(at(0)), values: [0, 0] };
+        const size = unit === "week" ? 7 : 1;
+        const count = Math.ceil(days / size); // de laatste kolom eindigt vandaag
+        return Array.from({ length: count }, (_, i) => {
+            const start = midnight(1 - (count - i) * size);
+            return { start, end: midnight(1 - (count - i - 1) * size),
+                label: fmt.format(start), values: [0, 0] };
         });
     }
 
-    /** Speeltijd per dag, gesplitst in actief en AFK. Een sessie over middernacht telt op beide dagen. */
-    function playtimePerDay(intervals, days) {
-        const points = lastDays(days);
+    /** Speeltijd per kolom, gesplitst in actief en AFK. Een sessie over middernacht telt op beide dagen. */
+    function playtimePerBucket(intervals) {
+        const points = chartBuckets();
         for (const s of intervals) {
             const length = s.end - s.start;
             if (length <= 0) continue;
@@ -423,8 +539,8 @@
         return points.map(p => ({ ...p, title: `${p.label}: ${duration(p.values[0])} actief, ${duration(p.values[1])} AFK` }));
     }
 
-    function blocksPerDay(buckets, days) {
-        const points = lastDays(days);
+    function blocksPerBucket(buckets) {
+        const points = chartBuckets();
         for (const b of buckets) {
             const day = points.find(p => b.hourStart >= p.start && b.hourStart < p.end);
             if (!day) continue;
@@ -524,8 +640,8 @@
                 tpsChart) },
             { title: "Spelers online per uur (laatste 24 uur)", wide: true, content: columnChart(last24Hours(server.hours,
                 x => x.maxPlayers, x => `hoogstens ${nf.format(x.maxPlayers)} online`), 3) },
-            bars(`Weer in de overworld (laatste ${DAYS} dagen)`, server.weather, weatherName, duration),
-            bars(`Dag of nacht in de overworld (laatste ${DAYS} dagen)`, server.daylight,
+            bars(`Weer in de overworld (${period().text})`, server.weather, weatherName, duration),
+            bars(`Dag of nacht in de overworld (${period().text})`, server.daylight,
                 key => ({ DAY: "Dag", NIGHT: "Nacht" }[key] ?? key), duration),
             ...clientBlocks(server.clients),
         ];
@@ -559,7 +675,8 @@
     /** Tabbladen van het overzicht. Net als bij een speler, maar zonder detail: het gaat om de hele server. */
     const OVERVIEW_TABS = [
         { id: "spelers", label: "Spelers", blocks: ({ players }) => [{ title: "Spelers", content: playerTable(players), wide: true }] },
-        { id: "tijd", label: "Tijdsbesteding", blocks: ({ activity }) => timeBlocks(activity, activity?.players) },
+        { id: "tijd", label: "Tijdsbesteding", blocks: ({ activity, previous }) => timeBlocks(activity, activity?.players, previous?.activity) },
+        { id: "terugkeer", label: "Terugkeer", blocks: ({ retention, previous }) => retentionBlocks(retention, previous?.retention) },
         { id: "activiteit", label: "Activiteit", blocks: ({ stats }) => {
             const [perDay, afk] = playtimeBlocks(stats);
             return [{ ...perDay, wide: true }, afk, movementBlock(stats)];
@@ -580,20 +697,29 @@
     ];
 
     async function renderOverview(tabId, useCache) {
-        const data = await pageData(`overview-${filter.value}`, useCache, async () => {
-            const [overview, players, stats, activity, server] = await Promise.all([
-                api(filtered("/api/overview")), api(filtered("/api/players")), api(`${filtered("/api/stats")}&days=${DAYS}`),
-                api(`${filtered("/api/activity")}&days=${DAYS}`), api(`/api/server?days=${DAYS}`)]);
-            return { overview, players, stats, activity, server };
+        const page = `overview-${filter.value}`;
+        const data = await pageData(`${page}-${periodSelect.value}`, useCache, async () => {
+            const [overview, players, stats, activity, retention, server, previous] = await Promise.all([
+                ...["overview", "players", "stats", "activity", "retention", "server"].map(name => api(filtered(`/api/${name}`))),
+                previousData(page, async range => {
+                    const [overview, activity, retention] = await Promise.all(
+                        ["overview", "activity", "retention"].map(name => api(filtered(`/api/${name}`, range))));
+                    return { overview, activity, retention };
+                })]);
+            return { overview, players, stats, activity, retention, server, previous };
         });
         const { overview, stats } = data;
+        const before = data.previous?.overview.playerCount ? data.previous.overview : null;
+        setChartStart(stats, data.activity);
         const active = OVERVIEW_TABS.find(t => t.id === tabId) ?? OVERVIEW_TABS[0];
 
         if (!overview || overview.playerCount === 0) {
             return [
                 h("h1", {}, "Overzicht"),
                 h("p", { class: "subtitle" }, "Wat spelers op deze server doen."),
-                h("div", { class: "card" }, empty("Nog geen data",
+                period().days && data.retention?.totalPlayers ? h("div", { class: "card" }, empty(`Geen data van ${period().text}`,
+                    h("p", {}, "Er is wel data van eerder. ", showAllButton())))
+                : h("div", { class: "card" }, empty("Nog geen data",
                     filter.value === "bots" ? "Er hebben nog geen bots gespeeld (zie Testbots in de README)."
                         : "Join de server en breek een paar blokken. Dit dashboard ververst vanzelf. "
                             + (filter.value === "real" ? "Data van bots zie je door bovenaan Bots te kiezen." : ""))),
@@ -605,16 +731,91 @@
             h("h1", {}, "Overzicht"),
             h("p", { class: "subtitle" }, "Wat spelers op deze server doen."),
             h("div", { class: "kpis" },
-                kpi("Speeltijd (totaal)", duration(overview.playtimeMs), afkShare(overview.afkMs, overview.playtimeMs)),
-                kpi("Blokken gebroken", nf.format(overview.totalBreaks), `${nf.format(overview.totalPlaced)} geplaatst`),
+                kpi("Speeltijd", duration(overview.playtimeMs), afkShare(overview.afkMs, overview.playtimeMs),
+                    [overview.playtimeMs, before?.playtimeMs, duration]),
+                kpi("Blokken gebroken", nf.format(overview.totalBreaks), `${nf.format(overview.totalPlaced)} geplaatst`,
+                    [overview.totalBreaks, before?.totalBreaks]),
                 kpi("Mobs gedood", nf.format(overview.mobKills),
-                    overview.pvpKills ? `en ${nf.format(overview.pvpKills)} spelers` : null),
-                kpi("Doodgegaan", nf.format(overview.deaths), topCause ? `meestal: ${deathCause(topCause.key)}` : null),
+                    overview.pvpKills ? `en ${nf.format(overview.pvpKills)} spelers` : null,
+                    [overview.mobKills, before?.mobKills]),
+                kpi("Doodgegaan", nf.format(overview.deaths), topCause ? `meestal: ${deathCause(topCause.key)}` : null,
+                    [overview.deaths, before?.deaths]),
                 kpi("Spelers", nf.format(overview.playerCount),
-                    stats.sessions ? `${nf.format(stats.sessions)} sessies, gem. ${duration(stats.playtimeMs / stats.sessions)}` : null)),
+                    stats.sessions ? `${nf.format(stats.sessions)} sessies, gem. ${duration(stats.playtimeMs / stats.sessions)}` : null,
+                    [overview.playerCount, before?.playerCount])),
+            comparisonHint(data.previous, before, data.retention.firstSeen),
             tabBar("Gegevens van de server", OVERVIEW_TABS, active, "#/overzicht"),
             ...blockGrid(active.blocks(data)),
-        ];
+        ].filter(Boolean);
+    }
+
+    function showAllButton() {
+        return h("button", { type: "button", class: "link-button", onclick: () => {
+            periodSelect.value = "alles";
+            periodSelect.dispatchEvent(new Event("change"));
+        } }, "Toon alles");
+    }
+
+    // ---------- Terugkeer ----------
+
+    const RETENTION_STEPS = { again: "Nog een bezoek", day1: "Na 1 dag of later", day7: "Na 7 dagen of later", day30: "Na 30 dagen of later" };
+    const PLAYTIME_BUCKETS = { "<10m": "Korter dan 10 min", "10-30m": "10 tot 30 min", "30-60m": "30 tot 60 min", "1-3h": "1 tot 3 uur", "3h+": "3 uur of langer" };
+
+    /** Hoeveel procent van de spelers terugkwam; per stap tellen alleen spelers die lang genoeg geleden begonnen. */
+    function returnSteps(steps) {
+        return h("div", { class: "bars" }, steps.map(s => {
+            const label = RETENTION_STEPS[s.key] ?? s.key;
+            const text = s.eligible ? `${percent(s.count, s.eligible)} (${nf.format(s.count)} van ${nf.format(s.eligible)})` : "nog te vroeg";
+            return h("div", { class: "bar-row", title: `${label}: ${text}` },
+                h("span", { class: "bar-label" }, label),
+                h("span", { class: "bar-track" },
+                    h("span", { class: "bar-fill", style: `width:${s.eligible ? (s.count / s.eligible) * 100 : 0}%` })),
+                h("span", { class: "bar-value" }, text));
+        }));
+    }
+
+    function stoppedTable(players) {
+        return h("div", { class: "table-wrap" }, h("table", { class: "static" },
+            h("thead", {}, h("tr", {},
+                h("th", {}, "Speler"), h("th", {}, "Laatst gezien"),
+                h("th", { class: "num" }, "Speeltijd"), h("th", { class: "num" }, "Sessies"), h("th", {}, "Laatste bezigheid"))),
+            h("tbody", {}, players.map(p => h("tr", {},
+                h("td", {}, h("a", { href: `#/speler/${p.uuid}`, class: "player-cell" }, avatar(p.name), p.name,
+                    p.bot ? h("span", { class: "muted" }, "(bot)") : null)),
+                h("td", {}, timeAgo(p.lastSeen)),
+                h("td", { class: "num" }, duration(p.playtimeMs)),
+                h("td", { class: "num" }, nf.format(p.sessions)),
+                h("td", {}, [p.lastActivity ? activityLabel(p.lastActivity) : null, p.afterDeath ? "ging net dood" : null]
+                    .filter(Boolean).join(", ") || "–"))))));
+    }
+
+    function retentionBlocks(r, previous) {
+        if (!r?.totalPlayers) return [{ title: "Terugkeer", empty: true, content: null }];
+        const before = previous?.active ? { new: previous.newPlayers, back: previous.returning } : {};
+        const since = "Over alle spelers sinds het begin, los van de gekozen periode.";
+        const withChange = (v, key) => [nf.format(v), change(v, before[key])].filter(Boolean).join(" · ");
+        const labels = { new: "Nieuw", back: "Terugkerend" };
+        const blocks = [];
+        if (period().days) blocks.push(bars(`Nieuw of terugkerend (${period().text})`,
+            [{ key: "new", amount: r.newPlayers }, { key: "back", amount: r.returning }], key => labels[key], withChange));
+        blocks.push({ title: "Komen spelers terug na hun eerste keer?", wide: !period().days, content: h("div", {}, returnSteps(r.steps),
+            h("p", { class: "hint block-hint" }, `${since} Wie pas net begon, telt nog niet mee bij de latere stappen.`)) });
+        if (!r.stopped) {
+            blocks.push({ title: "Gestopte spelers", wide: true, content: h("p", { class: "muted" },
+                `Niemand is langer dan ${r.stoppedAfterDays} dagen weg.`) });
+            return blocks;
+        }
+        const count = n => `${nf.format(n)} · ${percent(n, r.stopped)}`;
+        blocks.push(
+            { title: "Hoelang speelden gestopte spelers?", content: h("div", {},
+                barList(r.stoppedPlaytime, key => PLAYTIME_BUCKETS[key] ?? key, count),
+                h("p", { class: "hint block-hint" }, `Gestopt: minstens ${r.stoppedAfterDays} dagen niet gezien (${nf.format(r.stopped)} van ${nf.format(r.totalPlayers)} spelers). ${since}`)) },
+            { title: "Wat deden ze het laatst?", content: h("div", {},
+                barList(r.stoppedActivity, activityLabel, count),
+                h("p", { class: "hint block-hint" }, "Hoofdbezigheid in het laatste kwartier voor het uitloggen, zonder AFK. "
+                    + `${nf.format(r.stoppedByDeath)} van de ${nf.format(r.stopped)} ${r.stoppedByDeath === 1 ? "ging" : "gingen"} in de laatste 5 minuten dood.`)) },
+            { title: "Laatst gestopte spelers", wide: true, content: stoppedTable(r.recentlyStopped) });
+        return blocks;
     }
 
     function sessionTable(sessions) {
@@ -657,7 +858,7 @@
     /** Tabbladen van de spelerspagina. Elk maakt van {detail, stats} blokken {title, content, wide?, empty?}. */
     const PLAYER_TABS = [
         { id: "activiteit", label: "Activiteit", blocks: activityBlocks },
-        { id: "tijd", label: "Tijdsbesteding", blocks: ({ activity }) => timeBlocks(activity) },
+        { id: "tijd", label: "Tijdsbesteding", blocks: ({ activity, previous }) => timeBlocks(activity, null, previous?.activity) },
         { id: "blokken", label: "Blokken", blocks: blockBlocks },
         { id: "gevecht", label: "Gevecht", blocks: combatBlocks },
         { id: "items", label: "Items", blocks: itemBlocks },
@@ -669,13 +870,17 @@
     ];
 
     async function renderPlayer(uuid, tabId, useCache) {
-        const { detail, stats, activity } = await pageData(uuid, useCache, async () => {
-            const [detail, stats, activity] = await Promise.all([
-                api(`/api/players/${encodeURIComponent(uuid)}?days=${DAYS}`),
-                api(`/api/stats?player=${encodeURIComponent(uuid)}&days=${DAYS}`),
-                api(`/api/players/${encodeURIComponent(uuid)}/activity?days=${DAYS}`)]);
-            return { detail, stats, activity };
+        const path = `/api/players/${encodeURIComponent(uuid)}`;
+        const { detail, stats, activity, previous } = await pageData(`${uuid}-${periodSelect.value}`, useCache, async () => {
+            const [detail, stats, activity, previous] = await Promise.all([
+                api(ranged(path)), api(ranged("/api/stats", { player: uuid })), api(ranged(`${path}/activity`)),
+                previousData(uuid, async range => {
+                    const [detail, activity] = await Promise.all([api(ranged(path, {}, range)), api(ranged(`${path}/activity`, {}, range))]);
+                    return { player: detail?.player, activity };
+                })]);
+            return { detail, stats, activity, previous };
         });
+        setChartStart(stats, activity);
         const back = h("a", { href: "#/", class: "back" }, "← Overzicht");
 
         if (!detail) {
@@ -685,6 +890,8 @@
 
         const p = detail.player;
         const topCause = detail.deathCauses[0];
+        const before = previous?.player?.sessions ? previous.player : null;
+        const nothing = period().days && !p.sessions && !p.totalBreaks;
         const active = PLAYER_TABS.find(t => t.id === tabId) ?? PLAYER_TABS[0];
 
         return [
@@ -693,15 +900,22 @@
                 avatar(p.name, true),
                 h("div", {}, h("h1", {}, p.name), h("p", {}, `Laatst actief ${timeAgo(p.lastActive)}`))),
             h("div", { class: "kpis" },
-                kpi("Speeltijd", duration(p.playtimeMs), afkShare(p.afkMs, p.playtimeMs)),
+                kpi("Speeltijd", duration(p.playtimeMs), afkShare(p.afkMs, p.playtimeMs),
+                    [p.playtimeMs, before?.playtimeMs, duration]),
                 kpi("Sessies", nf.format(p.sessions),
-                    p.sessions ? `gem. ${duration(p.playtimeMs / p.sessions)}` : null),
-                kpi("Blokken gebroken", nf.format(p.totalBreaks), `${nf.format(p.totalPlaced)} geplaatst`),
-                kpi("Mobs gedood", nf.format(p.mobKills), p.pvpKills ? `en ${nf.format(p.pvpKills)} spelers` : null),
-                kpi("Doodgegaan", nf.format(p.deaths), topCause ? `meestal: ${deathCause(topCause.key)}` : null)),
+                    p.sessions ? `gem. ${duration(p.playtimeMs / p.sessions)}` : null,
+                    [p.sessions, before?.sessions]),
+                kpi("Blokken gebroken", nf.format(p.totalBreaks), `${nf.format(p.totalPlaced)} geplaatst`,
+                    [p.totalBreaks, before?.totalBreaks]),
+                kpi("Mobs gedood", nf.format(p.mobKills), p.pvpKills ? `en ${nf.format(p.pvpKills)} spelers` : null,
+                    [p.mobKills, before?.mobKills]),
+                kpi("Doodgegaan", nf.format(p.deaths), topCause ? `meestal: ${deathCause(topCause.key)}` : null,
+                    [p.deaths, before?.deaths])),
+            nothing ? h("p", { class: "hint compare-hint" }, `${p.name} speelde niet in deze periode (${period().text}). `, showAllButton())
+                : comparisonHint(previous, before),
             tabBar("Gegevens van deze speler", PLAYER_TABS, active, `#/speler/${uuid}`),
-            ...blockGrid(active.blocks({ detail, stats, activity })),
-        ];
+            ...blockGrid(active.blocks({ detail, stats, activity, previous })),
+        ].filter(Boolean);
     }
 
     /** Balkenlijst als blok; zonder data komt alleen de titel onderaan te staan. */
@@ -715,14 +929,14 @@
         const none = blocks.filter(b => b.empty).map(b => b.title);
         return [
             filled.length ? h("div", { class: "grid" }, filled.map(b => card(b.title, b.content, b.wide))) : null,
-            none.length ? h("p", { class: "hint" }, `Nog geen data: ${none.join(", ")}.`) : null,
+            none.length ? h("p", { class: "hint" }, `${period().days ? "Geen data in deze periode" : "Nog geen data"}: ${none.join(", ")}.`) : null,
         ].filter(Boolean);
     }
 
     function playtimeBlocks(stats) {
         return [
-            { title: `Speeltijd per dag (laatste ${DAYS} dagen)`,
-                content: stackedChart(playtimePerDay(stats.intervals, DAYS), ["Actief", "AFK"], 2) },
+            { title: chartTitle("Speeltijd"),
+                content: stackedChart(playtimePerBucket(stats.intervals), ["Actief", "AFK"], chartLabelEvery()) },
             bars("Actief of AFK", [
                 { key: "Actief", amount: Math.max(0, stats.playtimeMs - stats.afkMs) },
                 { key: "AFK", amount: stats.afkMs },
@@ -731,8 +945,8 @@
     }
 
     function blocksPerDayBlock(stats) {
-        return { title: `Gebroken en geplaatst per dag (laatste ${DAYS} dagen)`, wide: true,
-            content: stackedChart(blocksPerDay(stats.blocks, DAYS), ["Gebroken", "Geplaatst"], 2) };
+        return { title: chartTitle("Gebroken en geplaatst"), wide: true,
+            content: stackedChart(blocksPerBucket(stats.blocks), ["Gebroken", "Geplaatst"], chartLabelEvery()) };
     }
 
     function movementBlock(stats) {
@@ -1152,7 +1366,7 @@
         const playerBox = playerSearch(uuid => { player = uuid; choose(); });
         const canvas = h("canvas", { class: "heat-canvas", role: "img" });
         const tip = h("div", { class: "heat-tip", hidden: "" });
-        const none = h("div", { class: "heat-none", hidden: "" }, "Nog geen posities voor deze keuze.");
+        const none = h("div", { class: "heat-none", hidden: "" }, "Geen posities voor deze keuze.");
         const top = h("div");
         const ctx = canvas.getContext("2d");
         const zoomButton = (label, text, action) =>
@@ -1186,10 +1400,10 @@
 
         async function load() {
             loadMap(); // niet op wachten: de heatmap werkt ook zonder kaart
-            const forPlayer = player, forFilter = filter.value;
+            const forPlayer = player, forFilter = filter.value, forPeriod = periodSelect.value;
             const [players, data] = await Promise.all([api("/api/players"),
-                api(player ? `/api/heatmap/positions?player=${player}` : filtered("/api/heatmap/positions"))]);
-            if (forPlayer !== player || forFilter !== filter.value) return; // inmiddels iets anders gekozen
+                api(player ? ranged("/api/heatmap/positions", { player }) : filtered("/api/heatmap/positions"))]);
+            if (forPlayer !== player || forFilter !== filter.value || forPeriod !== periodSelect.value) return; // inmiddels iets anders gekozen
             cells = data || [];
             const worlds = new Set(["world", "world_nether", "world_the_end", world, ...cells.map(c => c.world)]);
             if (document.activeElement !== worldSelect) fillSelect(worldSelect, [...worlds].map(w => [w, prettyWorld(w)]), world);
@@ -1325,7 +1539,7 @@
             h("div", { class: "map-head" },
                 h("div", {},
                     h("h1", {}, "3D-kaart"),
-                    h("p", { class: "subtitle" }, "Waar spelers hun tijd doorbrengen, per chunk (16×16 blokken). Noord is boven.")),
+                    h("p", { class: "subtitle" }, `Waar spelers hun tijd doorbrengen (${period().text}), per chunk (16×16 blokken). Noord is boven.`)),
                 h("div", { class: "legend" }, "kort", h("span", { class: "legend-bar", "aria-hidden": "true" }), "lang"),
                 mapViews("tijd")),
             h("div", { class: "heat-controls" },
@@ -1354,11 +1568,11 @@
     }
 
     async function renderMap() {
-        const [config, cells] = await Promise.all([api("/api/config"), api(filtered("/api/heatmap")).catch(() => [])]);
+        const [config, cells] = await Promise.all([api("/api/config"), api(`/api/heatmap?players=${filter.value}`).catch(() => [])]);
         const head = h("div", { class: "map-head" },
             h("div", {},
                 h("h1", {}, "3D-kaart"),
-                h("p", { class: "subtitle" }, "Waar spelers blokken breken, als kolommen op de wereld.")),
+                h("p", { class: "subtitle" }, "Waar spelers blokken breken sinds het begin, als kolommen op de wereld.")),
             h("div", { class: "legend" }, "weinig", h("span", { class: "legend-bar", "aria-hidden": "true" }), "veel"),
             mapViews("blokken"));
 
@@ -1384,6 +1598,9 @@
     const isMapRoute = () => location.hash === "#/kaart" || location.hash === "#/kaart/blokken";
 
     function updateNav() {
+        // De laag op de 3D-kaart is voor iedereen dezelfde en telt altijd alles
+        periodSelect.disabled = isMapRoute();
+        periodSelect.title = isMapRoute() ? "De 3D-kaart toont altijd alles" : "";
         const active = isMapRoute() || HEAT_ROUTE.test(location.hash) ? "map" : "overview";
         document.querySelectorAll("[data-nav]").forEach(a => {
             a.classList.toggle("active", a.dataset.nav === active);
@@ -1431,11 +1648,14 @@
     }
 
     filter.addEventListener("change", () => {
-        try {
-            localStorage.setItem(FILTER_KEY, filter.value);
-        } catch { /* geen opslag: keuze geldt alleen nu */ }
+        rememberChoice(filter, FILTER_KEY);
         const heat = location.hash.match(HEAT_ROUTE);
         if (heat?.[2]) history.replaceState(null, "", `#/kaart/tijd/${heat[1]}`); // gekozen speler past misschien niet
+        render();
+    });
+
+    periodSelect.addEventListener("change", () => {
+        rememberChoice(periodSelect, PERIOD_KEY);
         render();
     });
 
