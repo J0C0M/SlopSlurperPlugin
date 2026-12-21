@@ -79,7 +79,10 @@
     function previousRange() {
         const to = new Date();
         to.setDate(to.getDate() - period().days);
-        return { from: midnight(1 - 2 * period().days), to: +to };
+        // Op 5 minuten afgerond, zodat kijkers dezelfde vraag stellen en de server één antwoord kan delen
+        to.setMinutes(to.getMinutes() - to.getMinutes() % 5, 0, 0);
+        const from = midnight(1 - 2 * period().days);
+        return { from, to: Math.max(from + 60_000, +to) }; // net na middernacht is er nog geen 5 minuten
     }
 
     /** API-pad met een periode en eventuele andere parameters. */

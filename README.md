@@ -276,6 +276,8 @@ Het dashboard haalt alles uit een JSON-API. Wil je later een andere frontend of 
 | `GET /api/retention` | Actieve, nieuwe en terugkerende spelers in de periode. Over alle spelers: wie terugkwam na 1, 7 en 30 dagen, en wie stopte met speeltijd en laatste bezigheid |
 | `GET /api/config` | Instellingen voor de frontend, bijvoorbeeld of de 3D-kaart beschikbaar is |
 
+**Cache:** antwoorden met data uit de database blijven 9 seconden bewaard (net korter dan het dashboard ververst). Meerdere kijkers delen zo één query. Direct na een wijziging kun je dus nog even het vorige antwoord krijgen.
+
 **Periode:** geef `from` en `to` mee in epoch-milliseconden (`to` telt zelf niet mee en mag weg), of `days=14` voor de laatste 14 dagen. Zonder periode tellen `overview`, `players`, `heatmap/positions` en `retention` alles, en `players/{uuid}`, `stats`, `activity` en `server` de laatste 14 dagen. `heatmap` (gebroken blokken) telt altijd alles.
 
 `overview`, `players`, `stats`, `activity`, `retention` en beide heatmaps accepteren `players=real` (alleen echte spelers), `players=bots` of `players=all` (standaard). Elke speler heeft een veld `bot`.

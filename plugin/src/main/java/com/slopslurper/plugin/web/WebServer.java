@@ -22,6 +22,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -53,6 +54,12 @@ import java.util.logging.Logger;
  */
 public final class WebServer {
 
+    private static final String JSON = "application/json; charset=utf-8";
+
+    /** Net korter dan het dashboard ververst (10 s): dan krijgt elke kijker bij elke verversing nieuwe data. */
+    private static final long CACHE_MS = 9_000;
+    private static final long CACHE_MAX_BYTES = 32L * 1024 * 1024;
+
     private static final int TOP_SIZE = 10;
     private static final int DEFAULT_DAYS = 14;
     private static final int MAX_DAYS = 365;
@@ -75,6 +82,8 @@ public final class WebServer {
     private final String blueMapUrl; // null als BlueMap niet geïnstalleerd is
     private final MapTiles mapTiles; // null als BlueMap niet geïnstalleerd is
     private final Gson gson = new GsonBuilder().create();
+
+    private final ResponseCache cache = new ResponseCache(CACHE_MS, CACHE_MAX_BYTES, System::currentTimeMillis);
 
     private HttpServer server;
     private ExecutorService executor;
@@ -127,22 +136,6 @@ public final class WebServer {
                 path = path.substring(0, path.length() - 1);
             }
 
-            PlayerFilter filter;
-            try {
-                filter = PlayerFilter.parse(queryParam(exchange.getRequestURI(), "players"));
-            } catch (IllegalArgumentException e) {
-                sendJson(exchange, 400, Map.of("error", "Ongeldig filter, gebruik players=all, real of bots"));
-                return;
-            }
-
-            Period period;
-            try {
-                period = parsePeriod(exchange.getRequestURI(), ALL_BY_DEFAULT.contains(path));
-            } catch (IllegalArgumentException e) {
-                sendJson(exchange, 400, Map.of("error", "Ongeldige periode, gebruik from en to in epoch-milliseconden of days"));
-                return;
-            }
-
             if (path.equals("/api/config")) {
                 Map<String, Object> config = new java.util.HashMap<>();
                 config.put("blueMapEnabled", blueMapUrl != null);
@@ -150,61 +143,9 @@ public final class WebServer {
                 sendJson(exchange, 200, config);
             } else if (path.equals("/api/map") || path.equals("/api/map/tile")) {
                 handleMap(exchange, path.endsWith("/tile"));
-            } else if (path.equals("/api/heatmap") || path.equals("/api/heatmap/positions") || path.equals("/api/stats")) {
-                UUID player = null;
-                String playerParam = queryParam(exchange.getRequestURI(), "player");
-                if (playerParam != null) {
-                    try {
-                        player = UUID.fromString(playerParam);
-                    } catch (IllegalArgumentException e) {
-                        sendJson(exchange, 400, Map.of("error", "Ongeldige UUID"));
-                        return;
-                    }
-                }
-                if (path.equals("/api/stats")) {
-                    sendJson(exchange, 200, await(store.getStats(player, TOP_SIZE, period, filter)));
-                } else if (path.equals("/api/heatmap")) {
-                    sendJson(exchange, 200, await(store.getBlockBreakHeatmap(player, filter)));
-                } else {
-                    String world = queryParam(exchange.getRequestURI(), "world");
-                    sendJson(exchange, 200, await(store.getPositionHeatmap(player, world, filter, period)));
-                }
-            } else if (path.equals("/api/server")) {
-                sendJson(exchange, 200, await(store.getServerStats(period, filter)));
-            } else if (path.equals("/api/retention")) {
-                sendJson(exchange, 200, await(store.getRetention(TOP_SIZE, filter, period)));
-            } else if (path.equals("/api/overview")) {
-                sendJson(exchange, 200, await(store.getOverview(TOP_SIZE, filter, period)));
-            } else if (path.equals("/api/players")) {
-                sendJson(exchange, 200, await(store.getPlayers(filter, period)));
-            } else if (path.equals("/api/activity")) {
-                sendJson(exchange, 200, await(store.getActivity(null, period, filter)));
-            } else if (path.startsWith("/api/players/") && path.endsWith("/activity")) {
-                String id = path.substring("/api/players/".length(), path.length() - "/activity".length());
-                UUID uuid;
-                try {
-                    uuid = UUID.fromString(id);
-                } catch (IllegalArgumentException e) {
-                    sendJson(exchange, 400, Map.of("error", "Ongeldige UUID"));
-                    return;
-                }
-                sendJson(exchange, 200, await(store.getActivity(uuid, period, PlayerFilter.ALL)));
-            } else if (path.startsWith("/api/players/")) {
-                UUID uuid;
-                try {
-                    uuid = UUID.fromString(path.substring("/api/players/".length()));
-                } catch (IllegalArgumentException e) {
-                    sendJson(exchange, 400, Map.of("error", "Ongeldige UUID"));
-                    return;
-                }
-                var detail = await(store.getPlayer(uuid, TOP_SIZE, period));
-                if (detail.isPresent()) {
-                    sendJson(exchange, 200, detail.get());
-                } else {
-                    sendJson(exchange, 404, Map.of("error", "Geen data voor deze speler"));
-                }
             } else {
-                sendJson(exchange, 404, Map.of("error", "Onbekend endpoint"));
+                ResponseCache.Response response = respond(path, exchange.getRequestURI());
+                sendText(exchange, response.status(), JSON, response.body());
             }
         } catch (Exception e) {
             logger.log(Level.WARNING, "Fout in dashboard-API", e);
@@ -214,6 +155,86 @@ public final class WebServer {
                 // response was al (deels) verstuurd
             }
         }
+    }
+
+    /** Het antwoord van een endpoint, als het kan uit de cache. */
+    ResponseCache.Response respond(String path, URI uri) throws Exception {
+        return cache.get(path + "?" + uri.getRawQuery(), () -> answer(path, uri));
+    }
+
+    /** Het antwoord van een endpoint met data uit de database. */
+    private ResponseCache.Response answer(String path, URI uri) throws Exception {
+        PlayerFilter filter;
+        try {
+            filter = PlayerFilter.parse(queryParam(uri, "players"));
+        } catch (IllegalArgumentException e) {
+            return json(400, Map.of("error", "Ongeldig filter, gebruik players=all, real of bots"));
+        }
+
+        Period period;
+        try {
+            period = parsePeriod(uri, ALL_BY_DEFAULT.contains(path));
+        } catch (IllegalArgumentException e) {
+            return json(400, Map.of("error", "Ongeldige periode, gebruik from en to in epoch-milliseconden of days"));
+        }
+
+        if (path.equals("/api/heatmap") || path.equals("/api/heatmap/positions") || path.equals("/api/stats")) {
+            UUID player = null;
+            String playerParam = queryParam(uri, "player");
+            if (playerParam != null) {
+                try {
+                    player = UUID.fromString(playerParam);
+                } catch (IllegalArgumentException e) {
+                    return json(400, Map.of("error", "Ongeldige UUID"));
+                }
+            }
+            if (path.equals("/api/stats")) {
+                return json(200, await(store.getStats(player, TOP_SIZE, period, filter)));
+            } else if (path.equals("/api/heatmap")) {
+                return json(200, await(store.getBlockBreakHeatmap(player, filter)));
+            } else {
+                String world = queryParam(uri, "world");
+                return json(200, await(store.getPositionHeatmap(player, world, filter, period)));
+            }
+        } else if (path.equals("/api/server")) {
+            return json(200, await(store.getServerStats(period, filter)));
+        } else if (path.equals("/api/retention")) {
+            return json(200, await(store.getRetention(TOP_SIZE, filter, period)));
+        } else if (path.equals("/api/overview")) {
+            return json(200, await(store.getOverview(TOP_SIZE, filter, period)));
+        } else if (path.equals("/api/players")) {
+            return json(200, await(store.getPlayers(filter, period)));
+        } else if (path.equals("/api/activity")) {
+            return json(200, await(store.getActivity(null, period, filter)));
+        } else if (path.startsWith("/api/players/") && path.endsWith("/activity")) {
+            String id = path.substring("/api/players/".length(), path.length() - "/activity".length());
+            UUID uuid;
+            try {
+                uuid = UUID.fromString(id);
+            } catch (IllegalArgumentException e) {
+                return json(400, Map.of("error", "Ongeldige UUID"));
+            }
+            return json(200, await(store.getActivity(uuid, period, PlayerFilter.ALL)));
+        } else if (path.startsWith("/api/players/")) {
+            UUID uuid;
+            try {
+                uuid = UUID.fromString(path.substring("/api/players/".length()));
+            } catch (IllegalArgumentException e) {
+                return json(400, Map.of("error", "Ongeldige UUID"));
+            }
+            var detail = await(store.getPlayer(uuid, TOP_SIZE, period));
+            if (detail.isPresent()) {
+                return json(200, detail.get());
+            } else {
+                return json(404, Map.of("error", "Geen data voor deze speler"));
+            }
+        } else {
+            return json(404, Map.of("error", "Onbekend endpoint"));
+        }
+    }
+
+    private ResponseCache.Response json(int status, Object body) {
+        return new ResponseCache.Response(status, gson.toJson(body).getBytes(StandardCharsets.UTF_8));
     }
 
     private void handleStatic(HttpExchange exchange) throws IOException {
@@ -259,7 +280,7 @@ public final class WebServer {
             sendJson(exchange, 404, Map.of("error", "Geen kaart"));
             return;
         }
-        sendText(exchange, 200, tile ? "image/png" : "application/json; charset=utf-8", body);
+        sendText(exchange, 200, tile ? "image/png" : JSON, body);
     }
 
     private static int intParam(URI uri, String key) {
@@ -315,11 +336,16 @@ public final class WebServer {
     }
 
     private static <T> T await(CompletableFuture<T> future) throws Exception {
-        return future.get(10, TimeUnit.SECONDS);
+        try {
+            return future.get(10, TimeUnit.SECONDS);
+        } catch (TimeoutException e) {
+            future.cancel(true); // staat hij nog in de rij, dan slaat de databasethread hem over
+            throw e;
+        }
     }
 
     private void sendJson(HttpExchange exchange, int status, Object body) throws IOException {
-        sendText(exchange, status, "application/json; charset=utf-8", gson.toJson(body).getBytes(StandardCharsets.UTF_8));
+        sendText(exchange, status, JSON, gson.toJson(body).getBytes(StandardCharsets.UTF_8));
     }
 
     private static void sendText(HttpExchange exchange, int status, String type, byte[] body) throws IOException {
