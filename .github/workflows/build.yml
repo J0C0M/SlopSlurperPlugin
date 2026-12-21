@@ -1,0 +1,70 @@
+# Bouwt de plugin en draait de tests bij elke pull request, en na een merge naar dev of main.
+name: Build
+
+on:
+  pull_request:
+  push:
+    branches: [dev, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Een nieuwe push naar dezelfde pull request stopt de vorige build
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  plugin:
+    name: Plugin (bouwen en testen)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: maven
+      - name: Bouwen en testen
+        working-directory: plugin
+        run: ./mvnw -B -ntp verify
+
+  scripts:
+    name: Bots, dashboard en scripts
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: bots/package-lock.json
+      - name: Bots installeren (faalt als een patch niet meer past)
+        working-directory: bots
+        run: npm ci
+      - name: JavaScript controleren
+        run: |
+          for file in bots/*.js plugin/src/main/resources/web/app.js; do
+            echo "$file"
+            node --check "$file"
+          done
+      - name: Bash-scripts controleren
+        run: |
+          for file in *.sh vps/*.sh; do
+            echo "$file"
+            bash -n "$file"
+          done
+      - name: PowerShell-scripts controleren
+        shell: pwsh
+        run: |
+          $failed = $false
+          foreach ($file in Get-ChildItem *.ps1) {
+            Write-Host $file.Name
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$null, [ref]$errors)
+            foreach ($e in $errors) { Write-Host "  regel $($e.Extent.StartLineNumber): $($e.Message)"; $failed = $true }
+          }
+          if ($failed) { exit 1 }

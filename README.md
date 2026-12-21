@@ -171,6 +171,9 @@ Werk je een van die pakketten bij naar een nieuwe versie? Kijk dan of de patch n
 - Open `plugin/` in IntelliJ als Maven-project.
 - Na een wijziging stop je de server en start je hem opnieuw met het script. Herladen met `/reload` raden we af.
 
+- Tests draaien mee bij elke build. Alleen de tests: `.\mvnw.cmd test` in `plugin/` (Mac/Linux: `./mvnw test`).
+- **Automatische controle:** bij elke pull request bouwt GitHub de plugin en draait de tests ([`.github/workflows/build.yml`](.github/workflows/build.yml)). Ook controleert hij of de bots te installeren zijn (inclusief patches) en of er geen syntaxfouten in de JavaScript-, Bash- en PowerShell-scripts zitten. Een rood kruis bij de pull request? Klik op **Details** voor de foutmelding en merge pas als alles groen is.
+
 ## Data en dashboard
 
 De plugin slaat spelersdata op in `run/plugins/SlopSlurperPlugin/data.db` (SQLite). Elke tracker voegt daar zijn eigen soort data aan toe:
