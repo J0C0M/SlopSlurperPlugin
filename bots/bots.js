@@ -508,7 +508,8 @@ class PlayerBot {
     bot.pathfinder.setMovements(moves)
   }
 
-  async goto (goal, ms = 45_000) {
+  // Met `until` stopt hij onderweg zodra dat waar is (en mislukt de goto).
+  async goto (goal, ms = 45_000, until = null) {
     const bot = this.bot
     this.chooseMovements(goal)
     let last = bot.entity.position.clone()
@@ -517,7 +518,9 @@ class PlayerBot {
     const watch = setInterval(() => {
       const p = bot.entity?.position
       if (!p) return
-      if (p.distanceTo(last) > 0.7) {
+      if (until && until()) {
+        bot.pathfinder.setGoal(null)
+      } else if (p.distanceTo(last) > 0.7) {
         last = p.clone()
         lastMove = Date.now()
       } else if (this.forcedMoves.length > 30 || this.standsStill(lastMove)) {

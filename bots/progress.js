@@ -22,6 +22,11 @@ const ANIMALS = new Set(['cow', 'pig', 'sheep', 'chicken', 'rabbit'])
 const JUNK = /^(dirt|grass_block|gravel|sand|granite|diorite|andesite|tuff|cobbled_deepslate|calcite|rotten_flesh|spider_eye|.*_sapling|leaf_litter|string|feather)$/
 const ARMOR = { helmet: 'head', chestplate: 'torso', leggings: 'legs', boots: 'feet' }
 const TIERS = ['wooden', 'stone', 'copper', 'golden', 'iron', 'diamond', 'netherite']
+// Bij zoveel keer gebruiken over maakt hij een nieuw houweel. Zonder hout op zak eerder: dan moet hij
+// nog naar boven, en onderweg hakt hij ook. Ander gereedschap vervangt hij pas als het bijna op is.
+const WORN_PICKAXE = 25
+const WORN_PICKAXE_NO_WOOD = 50
+const WORN_OTHER = 10
 const SIDES = [new Vec3(1, 0, 0), new Vec3(-1, 0, 0), new Vec3(0, 0, 1), new Vec3(0, 0, -1)]
 const AROUND = [...SIDES, new Vec3(0, 1, 0), new Vec3(0, -1, 0)]
 // Valt naar beneden als het blok eronder verdwijnt: een bot die eronder staat, stikt.
@@ -171,7 +176,10 @@ module.exports = function install (PlayerBot, { withTimeout, isProtected, debug,
     // Een doel dat nu niet kan (draad zoeken overdag) wordt even overgeslagen.
     currentGoal () {
       const paused = this.goalPaused || {}
-      return GOALS[this.personality].find((g) => !this.goalDone(g) && !(paused[g] > Date.now())) || null
+      const goal = GOALS[this.personality].find((g) => !this.goalDone(g) && !(paused[g] > Date.now())) || null
+      // Houweel gebroken, maar wel steen en hout op zak: niet opnieuw bij hout beginnen.
+      if (goal === 'wooden_pickaxe' && this.countItems(COBBLE) >= 3 && this.hasWoodFor()) return 'stone_pickaxe'
+      return goal
     },
 
     pauseGoal (goal, ms) {
@@ -187,6 +195,7 @@ module.exports = function install (PlayerBot, { withTimeout, isProtected, debug,
       let last = null
       for (;;) {
         this.guard()
+        await this.replaceWorn()
         let goal = this.currentGoal()
         if (!goal) {
           // Alles gehaald: nog wat voorraad mijnen.
@@ -286,6 +295,72 @@ module.exports = function install (PlayerBot, { withTimeout, isProtected, debug,
       await this.takeStation(table)
     },
 
+    // ---------- versleten gereedschap ----------
+
+    // Hoe vaak hij dit soort gereedschap nog kan gebruiken, alles bij elkaar. Hout telt niet mee: daar
+    // kan hij geen ijzer mee mijnen. null = hij heeft er geen.
+    usesLeft (kind) {
+      const tools = this.bot.inventory.items()
+        .filter((it) => it.name.endsWith(`_${kind}`) && !it.name.startsWith('wooden_'))
+      return tools.length ? tools.reduce((s, it) => s + it.maxDurability - it.durabilityUsed, 0) : null
+    },
+
+    // Genoeg hout op zak voor twee stokken, en voor een werkbank als er geen in de buurt is?
+    hasWoodFor () {
+      const table = this.owns('crafting_table') || this.nearBlock('crafting_table', 16)
+      const need = (this.countItems(/^stick$/) >= 2 ? 0 : 2) + (table ? 0 : 4)
+      const kinds = {}
+      for (const it of this.bot.inventory.items()) {
+        const planks = LOG.test(it.name) ? it.count * 4 : PLANKS.test(it.name) ? it.count : 0
+        const kind = it.name.replace(/_(log|planks)$/, '')
+        kinds[kind] = (kinds[kind] || 0) + planks
+      }
+      return Math.max(0, ...Object.values(kinds)) >= need
+    },
+
+    // Het soort gereedschap dat nu vervangen moet worden, of null.
+    wornTool () {
+      if (this.replacing || this.replacePausedUntil > Date.now()) return null
+      const pickaxe = this.usesLeft('pickaxe')
+      if (pickaxe !== null && pickaxe <= WORN_PICKAXE_NO_WOOD) {
+        // Zonder hout moet hij naar boven: niet onbeschermd in het donker.
+        if (this.hasWoodFor() ? pickaxe <= WORN_PICKAXE : !(this.isNight() && this.armorPieces() < 2)) return 'pickaxe'
+      }
+      // De rest is niet nodig om verder te kunnen: alleen als hij het materiaal al bij zich heeft.
+      return ['sword', 'axe', 'shovel'].find((kind) => {
+        const left = this.usesLeft(kind)
+        return left !== null && left <= WORN_OTHER && this.countItems(COBBLE) >= 3 && this.hasWoodFor()
+      }) || null
+    },
+
+    // Niet verder graven: het houweel is gebroken of moet nu vervangen worden. Met de hand door steen
+    // hakken duurt eindeloos en levert niets op.
+    mustStopDigging () {
+      return !this.hasItem(/_pickaxe$/) || this.wornTool() !== null
+    },
+
+    // Maakt nieuw gereedschap voordat het oude breekt. Het oude maakt hij daarna gewoon op. Van ijzer
+    // als hij dat had en genoeg ijzer heeft, anders van steen.
+    async replaceWorn () {
+      const kind = this.wornTool()
+      if (!kind) return
+      const left = this.usesLeft(kind)
+      const iron = RECIPES[`iron_${kind}`]?.iron_ingot
+      const name = iron && this.ownsTier(`iron_${kind}`) && this.countItems(/^iron_ingot$/) >= iron ? `iron_${kind}` : `stone_${kind}`
+      this.log(`${kind} is bijna op (nog ${left} keer), maakt een nieuwe`)
+      this.replacing = true // tijdens het maken hakt hij ook: niet nog een keer beginnen
+      try {
+        await this.make(name)
+      } catch (err) {
+        this.guard()
+        debug(this.name, `${name} vervangen lukt niet:`, err.message)
+      } finally {
+        this.replacing = false
+      }
+      // Niet gelukt: eerst verder met het oude, straks nog een keer.
+      if (this.usesLeft(kind) <= left) this.replacePausedUntil = Date.now() + 3 * 60_000
+    },
+
     // Genoeg planken van één houtsoort (een recept mag bij Mineflayer niet mengen).
     async ensurePlanks (n) {
       for (let tries = 0; tries < 8; tries++) {
@@ -314,6 +389,7 @@ module.exports = function install (PlayerBot, { withTimeout, isProtected, debug,
 
     async getCobble (n) {
       if (await this.gather(/^(stone|cobblestone)$/, COBBLE, n, { maxDistance: 24, exposed: true })) return
+      if (!this.hasItem(/_pickaxe$/)) return // gebroken: ensure() maakt eerst een nieuwe
       // Geen steen aan de oppervlakte: naar beneden graven tot hij erbij kan.
       await this.descend(this.bot.entity.position.y - 8, () => this.exposedNear(/^stone$/, 5))
       await this.gather(/^(stone|cobblestone)$/, COBBLE, n, { maxDistance: 8, exposed: true })
@@ -925,9 +1001,11 @@ module.exports = function install (PlayerBot, { withTimeout, isProtected, debug,
       const kind = /_log$|_planks$|crafting_table|chest/.test(block.name)
         ? 'axe'
         : /^(dirt|grass_block|sand|red_sand|gravel|clay)$/.test(block.name) ? 'shovel' : 'pickaxe'
+      // Het beste, en van twee dezelfde eerst het meest versleten.
       return this.bot.inventory.items()
         .filter((it) => it.name.endsWith(`_${kind}`))
-        .sort((a, b) => TIERS.indexOf(b.name.split('_')[0]) - TIERS.indexOf(a.name.split('_')[0]))[0]
+        .sort((a, b) => TIERS.indexOf(b.name.split('_')[0]) - TIERS.indexOf(a.name.split('_')[0]) ||
+          b.durabilityUsed - a.durabilityUsed)[0]
     },
 
     async digBlock (block) {
@@ -969,10 +1047,15 @@ module.exports = function install (PlayerBot, { withTimeout, isProtected, debug,
     // aan lucht grenzen: een speler ziet ook geen erts dwars door steen heen.
     async gather (blockRe, itemRe, want, { maxDistance = 32, exposed = false } = {}) {
       const bot = this.bot
+      const needsPickaxe = itemRe !== LOG
       let failed = 0
       while (this.countItems(itemRe) < want) {
         this.guard()
         if (failed > 6) return false
+        if (needsPickaxe) {
+          await this.replaceWorn()
+          if (!this.hasItem(/_pickaxe$/)) return false
+        }
         const pos = this.candidates(blockRe, maxDistance, exposed)[0]
         if (!pos) return false
         const skip = () => {
@@ -981,7 +1064,8 @@ module.exports = function install (PlayerBot, { withTimeout, isProtected, debug,
         }
         const before = this.countItems(itemRe)
         try {
-          await this.goto(new goals.GoalLookAtBlock(pos, bot.world), 25_000)
+          // Op weg naar het blok hakt de pathfinder ook door steen: het houweel in de gaten houden.
+          await this.goto(new goals.GoalLookAtBlock(pos, bot.world), 25_000, needsPickaxe ? () => this.mustStopDigging() : null)
           this.guard()
           const block = bot.blockAt(pos)
           if (!block || !blockRe.test(block.name)) continue
@@ -992,7 +1076,7 @@ module.exports = function install (PlayerBot, { withTimeout, isProtected, debug,
           await this.collectAll(pos, 6)
         } catch (err) {
           this.guard()
-          skip()
+          if (!needsPickaxe || !this.mustStopDigging()) skip()
           continue
         }
         if (this.countItems(itemRe) > before) failed = 0
@@ -1053,10 +1137,11 @@ module.exports = function install (PlayerBot, { withTimeout, isProtected, debug,
         this.guard()
         await this.dropJunk()
         await this.eatIfHungry()
-        const tool = this.bot.inventory.items().some((it) => /_pickaxe$/.test(it.name))
-        if (!tool) await this.ensure('stone_pickaxe', 1)
+        if (!this.hasItem(/_pickaxe$/)) await this.ensure('stone_pickaxe', 1)
+        await this.replaceWorn()
         if (await this.gather(oreRe, itemRe, want, { maxDistance: 20, exposed: true })) return
-        const stop = () => this.exposedNear(oreRe, 8)
+        if (this.mustStopDigging()) continue
+        const stop = () => this.exposedNear(oreRe, 8) || this.mustStopDigging()
         if (this.bot.entity.position.y > targetY + 2) await this.descend(targetY, stop)
         else await this.tunnel(14, stop)
       }
