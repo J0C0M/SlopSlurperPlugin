@@ -1041,8 +1041,9 @@ module.exports = function install (PlayerBot, { withTimeout, isProtected, debug,
       this.guard()
       try {
         await this.goto(new goals.GoalY(Math.max(70, Math.floor(this.bot.entity.position.y) + 10)), 60_000)
-      } catch {
+      } catch (err) {
         this.guard()
+        debug(this.name, 'komt niet boven de grond:', err.message)
       }
     },
 
@@ -1204,7 +1205,7 @@ module.exports = function install (PlayerBot, { withTimeout, isProtected, debug,
     swimUp () {
       const bot = this.bot
       const p = bot.entity?.position
-      if (!p || !this.online || bot.health <= 0) return
+      if (!p || !this.online || bot.health <= 0 || this.surfacing) return
       const underwater = /water/.test(bot.blockAt(p.offset(0, 1.62, 0))?.name || '')
       if (underwater && !bot.getControlState('jump')) {
         bot.setControlState('jump', true)
