@@ -78,7 +78,7 @@ Mac/Linux: `./start-server.sh --bots` en `./start-bots.sh`.
 
 **Meekijken.** De bots hebben zelf geen beeld (headless), maar je kunt als speler meedoen: verbind in Minecraft met `localhost`. Typ in de serverconsole `gamemode spectator <jouw naam>` en `tp <jouw naam> Bot_1`.
 
-**Wat de bots doen.** Elke bot werkt een doelenpad af, van lege handen tot ijzer: hout, houten en stenen gereedschap (ook een schep), oven, vlees jagen en bakken, kolen, fakkels, ijzer mijnen en smelten, daarna ijzeren gereedschap en armor, en ten slotte een schaar, een bed, een vishengel en een schoffel. Tussendoor doen ze ook andere dingen: rondlopen, mobs aanvallen, vrienden opzoeken, chatten en stilstaan (soms lang genoeg om AFK te worden). Ze leren niet: het pad staat vast in de code.
+**Wat de bots doen.** Elke bot werkt een doelenpad af, van lege handen tot ijzer: hout, houten en stenen gereedschap (ook een schep), oven, vlees jagen en bakken, kolen, fakkels, ijzer mijnen en smelten, daarna ijzeren gereedschap en armor, en ten slotte een schaar, een bed, een vishengel en een schoffel. Is een houweel bijna op, dan maken ze op tijd een nieuwe (van ijzer als ze genoeg ijzer hebben, anders van steen) en maken ze het oude daarna op; een bijna versleten zwaard, bijl of schep vervangen ze als ze het materiaal bij zich hebben. Tussendoor doen ze ook andere dingen: rondlopen, mobs aanvallen, vrienden opzoeken, chatten en stilstaan (soms lang genoeg om AFK te worden). Ze leren niet: het pad staat vast in de code.
 
 | Speelstijl | Verschil |
 |---|---|
