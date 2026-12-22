@@ -1,5 +1,5 @@
 diff --git a/node_modules/mineflayer-pathfinder/index.js b/node_modules/mineflayer-pathfinder/index.js
-index b38bd30..2ca8205 100644
+index b38bd30..734ce1f 100644
 --- a/node_modules/mineflayer-pathfinder/index.js
 +++ b/node_modules/mineflayer-pathfinder/index.js
 @@ -14,6 +14,7 @@ const interactableBlocks = require('./lib/interactable.json')
@@ -38,7 +38,38 @@ index b38bd30..2ca8205 100644
        if (b && (b.type === waterType || ((b.type === ladderId || b.type === vineId) && i + 1 < path.length && path[i + 1].y < curPoint.y))) {
          curPoint.x = Math.floor(curPoint.x) + 0.5
          curPoint.y = Math.floor(curPoint.y)
-@@ -524,6 +539,9 @@ function inject (bot) {
+@@ -206,11 +221,15 @@ function inject (bot) {
+ 
+   function pathFromPlayer (path) {
+     if (path.length === 0) return
++    // A node this much higher still needs a jump. While the bot is in mid-air next to it, that node can
++    // be the closest one, but skipping the steps that lead up to it leaves a path that cannot be walked.
++    const tooHigh = (node) => node.y > bot.entity.position.y + 0.6
+     let minI = 0
+     let minDistance = 1000
+     for (let i = 0; i < path.length; i++) {
+       const node = path[i]
+       if (node.toBreak.length !== 0 || node.toPlace.length !== 0) break
++      if (i > 0 && tooHigh(node)) continue
+       const dist = bot.entity.position.distanceSquared(node)
+       if (dist < minDistance) {
+         minDistance = dist
+@@ -223,12 +242,12 @@ function inject (bot) {
+     const dx = n1.x - bot.entity.position.x
+     const dy = n1.y - bot.entity.position.y
+     const dz = n1.z - bot.entity.position.z
+-    const reached = Math.abs(dx) <= 0.35 && Math.abs(dz) <= 0.35 && Math.abs(dy) < 1
++    const reached = Math.abs(dx) <= 0.35 && Math.abs(dz) <= 0.35 && Math.abs(dy) < 1 && !tooHigh(n1)
+     if (minI + 1 < path.length && n1.toBreak.length === 0 && n1.toPlace.length === 0) {
+       const n2 = path[minI + 1]
+       const d2 = bot.entity.position.distanceSquared(n2)
+       const d12 = n1.distanceSquared(n2)
+-      minI += d12 > d2 || reached ? 1 : 0
++      minI += (d12 > d2 && !tooHigh(n2)) || reached ? 1 : 0
+     }
+ 
+     path.splice(0, minI)
+@@ -524,6 +543,9 @@ function inject (bot) {
          bot.activateBlock(bot.blockAt(new Vec3(placingBlock.x, placingBlock.y, placingBlock.z))).then(() => {
            lockUseBlock.release()
            placingBlock = nextPoint.toPlace.shift()
@@ -48,7 +79,7 @@ index b38bd30..2ca8205 100644
          }, err => {
            console.error(err)
            lockUseBlock.release()
-@@ -550,6 +568,7 @@ function inject (bot) {
+@@ -550,6 +572,7 @@ function inject (bot) {
              lockEquipItem.release()
              const refBlock = bot.blockAt(new Vec3(placingBlock.x, placingBlock.y, placingBlock.z), false)
              if (!lockPlaceBlock.tryAcquire()) return
@@ -56,7 +87,7 @@ index b38bd30..2ca8205 100644
              if (interactableBlocks.includes(refBlock.name)) {
                bot.setControlState('sneak', true)
              }
-@@ -557,6 +576,7 @@ function inject (bot) {
+@@ -557,6 +580,7 @@ function inject (bot) {
                .then(function () {
                  // Dont release Sneak if the block placement was not successful
                  bot.setControlState('sneak', false)
@@ -64,7 +95,7 @@ index b38bd30..2ca8205 100644
                  if (bot.pathfinder.LOSWhenPlacingBlocks && placingBlock.returnPos) returningPos = placingBlock.returnPos.clone()
                })
                .catch(_ignoreError => {
-@@ -576,7 +596,7 @@ function inject (bot) {
+@@ -576,7 +600,7 @@ function inject (bot) {
      let dx = nextPoint.x - p.x
      const dy = nextPoint.y - p.y
      let dz = nextPoint.z - p.z
@@ -73,7 +104,7 @@ index b38bd30..2ca8205 100644
        // arrived at next point
        lastNodeTime = performance.now()
        if (stopPathing) {
-@@ -611,6 +631,9 @@ function inject (bot) {
+@@ -611,6 +635,9 @@ function inject (bot) {
      if (bot.entity.isInWater) {
        bot.setControlState('jump', true)
        bot.setControlState('sprint', false)
@@ -83,6 +114,21 @@ index b38bd30..2ca8205 100644
      } else if (stateMovements.allowSprinting && physics.canStraightLine(path, true)) {
        bot.setControlState('jump', false)
        bot.setControlState('sprint', true)
+diff --git a/node_modules/mineflayer-pathfinder/lib/goto.js b/node_modules/mineflayer-pathfinder/lib/goto.js
+index 0b8b9de..9684bb2 100644
+--- a/node_modules/mineflayer-pathfinder/lib/goto.js
++++ b/node_modules/mineflayer-pathfinder/lib/goto.js
+@@ -20,7 +20,9 @@ function goto (bot, goal) {
+     }
+ 
+     function noPathListener (results) {
+-      if (results.path.length === 0) {
++      // An empty path only means "already there" when the search succeeded. Otherwise the search is
++      // still running (partial) or there is no way out from here.
++      if (results.path.length === 0 && results.status === 'success') {
+         cleanup()
+       } else if (results.status === 'noPath') {
+         cleanup(error('NoPath', 'No path to the goal!'))
 diff --git a/node_modules/mineflayer-pathfinder/lib/movements.js b/node_modules/mineflayer-pathfinder/lib/movements.js
 index a7e3505..84a0841 100644
 --- a/node_modules/mineflayer-pathfinder/lib/movements.js

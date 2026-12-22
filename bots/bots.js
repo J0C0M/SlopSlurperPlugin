@@ -251,6 +251,7 @@ class PlayerBot {
     this.busy = false
     this.invite = null
     this.deaths = 0
+    this.badLand = new Map() // plekken op het droge die onbereikbaar bleken -> tot wanneer overslaan
     this.deathsAtStart = 0
     this.stepDeadline = Infinity
     this.deathSpot = null
@@ -380,6 +381,7 @@ class PlayerBot {
         this.freeing = false
         this.surfacing = false
         this.floating = false
+        this.diggingOut = false
         this.invite = null
         clearInterval(this.headWatch)
         this.headWatch = setInterval(() => {
@@ -518,8 +520,7 @@ class PlayerBot {
       if (p.distanceTo(last) > 0.7) {
         last = p.clone()
         lastMove = Date.now()
-      } else if (this.forcedMoves.length > 30 ||
-        (Date.now() - lastMove > 7000 && !bot.pathfinder.isMining() && !bot.pathfinder.isBuilding())) {
+      } else if (this.forcedMoves.length > 30 || this.standsStill(lastMove)) {
         stuck = true
         bot.pathfinder.setGoal(null)
       }
@@ -541,6 +542,13 @@ class PlayerBot {
     }
   }
 
+  // Te lang op dezelfde plek? Graven en bouwen mag langer duren, maar niet eindeloos: de pathfinder
+  // kan ook in "bouwen" blijven hangen.
+  standsStill (lastMove) {
+    const busy = this.bot.pathfinder.isMining() || this.bot.pathfinder.isBuilding()
+    return Date.now() - lastMove > (busy ? 20_000 : 7000)
+  }
+
   // Laatste redmiddel (ook uit Mindcraft): blijft de bot op dezelfde plek vastzitten, dan
   // uitloggen en na een paar seconden opnieuw inloggen. Dat haalt hem ook uit de terugzet-lus.
   checkRejoin () {
@@ -550,7 +558,8 @@ class PlayerBot {
     this.stuckLog.push({ t: now, pos: here })
     this.stuckLog = this.stuckLog.filter((s) => s.t > now - 90_000)
     const sameSpot = this.stuckLog.filter((s) => s.pos.distanceTo(here) < 4)
-    if (sameSpot.length >= 3 || this.forcedMoves.length > 30) {
+    // In het water helpt opnieuw inloggen niet: hij komt op dezelfde plek terug, met minder lucht.
+    if (!this.inWater() && (sameSpot.length >= 3 || this.forcedMoves.length > 30)) {
       this.log('zit vast, logt opnieuw in')
       this.rejoinRequested = true
       this.stats.rejoins++
@@ -639,13 +648,135 @@ class PlayerBot {
       await bot.look(bot.entity.yaw, Math.PI / 2, true)
       bot.setControlState('jump', true)
       const end = Date.now() + 6000
-      while (alive() && this.headInWater() && Date.now() < end) await sleep(100)
-      // Lukt omhoog niet (ijs, een plafond), of is hij boven: dan naar de kant.
+      while (alive() && this.headInWater() && !this.ceilingAbove() && Date.now() < end) await sleep(100)
+      // Een plafond (ondergelopen grot, ijs): omhoog zwemmen kan niet, dus hakt hij zich naar boven.
+      if (alive() && this.headInWater() && this.ceilingAbove()) await this.digOut()
+      // Boven, of het hakken lukte niet: naar de kant.
       if (alive()) await this.getOutOfWater(20_000)
     } catch {} finally {
       if (this.online) bot.setControlState('jump', false)
       this.surfacing = false
     }
+  }
+
+  // Het blok dat hem tegenhoudt als hij recht omhoog zwemt, als hij daar bij kan. Anders null.
+  ceilingAbove () {
+    const feet = this.bot.entity.position.floored()
+    for (let y = 1; y <= 5; y++) {
+      const b = this.bot.blockAt(feet.offset(0, y, 0))
+      if (!b) return null
+      if (b.boundingBox === 'block') return b
+      if (!WATERY.test(b.name)) return null // lucht: daar kan hij ademen
+    }
+    return null
+  }
+
+  async digUnderWater (block) {
+    const bot = this.bot
+    if (!block || block.boundingBox !== 'block') return true
+    if (!block.diggable || isProtected(block.position)) return false
+    const lava = [[0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]]
+      .some(([x, y, z]) => /lava/.test(bot.blockAt(block.position.offset(x, y, z))?.name || ''))
+    if (lava) return false
+    try {
+      const tool = this.toolFor(block)
+      if (tool && bot.heldItem?.type !== tool.type) await bot.equip(tool, 'hand')
+      await withTimeout(bot.dig(block, true), 25_000, () => bot.stopDigging())
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  // Uit het water hakken als er geen kant te bereiken is, zoals in een ondergelopen grot: eerst een
+  // luchtbel boven zijn hoofd om te ademen, daarna opzij een richel om op te staan. Vanaf daar kan de
+  // pathfinder weer verder (die kan niet graven zolang de bot zwemt).
+  async digOut () {
+    if (this.diggingOut) return false // het vangnet en het gewone werk kunnen dit tegelijk willen
+    this.diggingOut = true
+    const deaths = this.deaths
+    const alive = () => this.online && this.bot.health > 0 && this.deaths === deaths
+    const before = this.surfacing
+    this.surfacing = true // houdt al het andere werk en de andere vangnetten tegen
+    try {
+      if (!await this.digAirPocket(alive)) return false
+      return await this.digLedge(alive)
+    } finally {
+      if (this.online) this.bot.clearControlStates()
+      this.surfacing = before
+      this.diggingOut = false
+    }
+  }
+
+  async digAirPocket (alive) {
+    const bot = this.bot
+    const top = this.ceilingAbove()?.position
+    if (!top) return !this.headInWater()
+    debug(this.name, 'zit onder een plafond in het water, hakt een luchtbel')
+    // Zwevend hakt hij vijf keer zo langzaam, dus eerst naar de bodem als die dichtbij is.
+    const feet = bot.entity.position.floored()
+    if ([1, 2].some((y) => bot.blockAt(feet.offset(0, -y, 0))?.boundingBox === 'block')) {
+      bot.setControlState('jump', false)
+      for (let i = 0; i < 15 && alive() && !bot.entity.onGround; i++) await sleep(100)
+    }
+    for (let y = 0; y <= 1; y++) {
+      if (!alive() || !await this.digUnderWater(bot.blockAt(top.offset(0, y, 0)))) return false
+    }
+    // Het gat is precies één blok breed: hangt hij uit het midden, dan stoot hij zijn hoofd ernaast.
+    await this.centerOn(top, alive)
+    bot.setControlState('jump', true)
+    for (let i = 0; i < 50 && alive() && this.headInWater(); i++) await sleep(100)
+    return alive() && !this.headInWater()
+  }
+
+  // Naar het midden van een kolom schuiven.
+  async centerOn (pos, alive) {
+    const bot = this.bot
+    for (let i = 0; i < 40 && alive(); i++) {
+      const dx = pos.x + 0.5 - bot.entity.position.x
+      const dz = pos.z + 0.5 - bot.entity.position.z
+      if (Math.abs(dx) < 0.12 && Math.abs(dz) < 0.12) break
+      await bot.look(Math.atan2(-dx, -dz), 0, true)
+      bot.setControlState('forward', true)
+      await sleep(50)
+      bot.setControlState('forward', false)
+      await sleep(50)
+    }
+  }
+
+  // Drijvend in een gat: opzij twee blokken weghakken, net boven het water, en erin klimmen.
+  async digLedge (alive) {
+    const bot = this.bot
+    const feet = bot.entity.position.floored()
+    // Het bovenste waterblok in deze kolom; de richel komt daar net boven.
+    let level = null
+    for (let y = -2; y <= 2; y++) {
+      if (WATERY.test(bot.blockAt(feet.offset(0, y, 0))?.name || '')) level = feet.offset(0, y, 0)
+    }
+    if (!level) return !this.inWater()
+    const solid = (p) => bot.blockAt(p)?.boundingBox === 'block'
+    const sides = [new Vec3(1, 0, 0), new Vec3(-1, 0, 0), new Vec3(0, 0, 1), new Vec3(0, 0, -1)]
+      .sort((a, b) => solid(level.plus(b)) - solid(level.plus(a))) // liefst waar al een vloer is
+    for (const d of sides) {
+      const floor = level.plus(d)
+      if (!alive()) return false
+      bot.setControlState('jump', true) // blijven drijven
+      if (!solid(floor)) {
+        const item = bot.inventory.items().find((it) => /^(cobblestone|dirt|cobbled_deepslate)$/.test(it.name))
+        if (!item || !await this.placeAt(floor, item)) continue
+      }
+      if (!await this.digUnderWater(bot.blockAt(floor.offset(0, 2, 0)))) continue
+      if (!await this.digUnderWater(bot.blockAt(floor.offset(0, 1, 0)))) continue
+      await bot.look(Math.atan2(-d.x, -d.z), 0, true)
+      bot.setControlState('forward', true)
+      for (let i = 0; i < 40 && alive() && (this.inWater() || !bot.entity.onGround); i++) await sleep(100)
+      bot.setControlState('forward', false)
+      if (alive() && !this.inWater()) {
+        debug(this.name, 'heeft zich uit het water gehakt')
+        return true
+      }
+    }
+    return false
   }
 
   // Dichtstbijzijnde plek op het droge: een vast blok met twee blokken lucht erboven, niet veel
@@ -658,6 +789,7 @@ class PlayerBot {
     const ground = bot.findBlock({
       matching: (b) => b.boundingBox === 'block',
       useExtraInfo: (b) => b.position.y >= feetY - 3 && !NOT_GROUND.test(b.name) &&
+        !(this.badLand.get(b.position.toString()) > Date.now()) &&
         dry(bot.blockAt(b.position.offset(0, 1, 0))) && dry(bot.blockAt(b.position.offset(0, 2, 0))),
       maxDistance
     })
@@ -671,11 +803,20 @@ class PlayerBot {
     debug(this.name, 'ligt in het water, gaat naar de kant', land ? land.toString() : '(geen kant gevonden)')
     if (!land) {
       await this.unstuck(null)
+      if (this.inWater()) await this.digOut()
       return !this.inWater()
     }
     try {
       await this.goto(new goals.GoalNear(land.x, land.y, land.z, 1), ms)
     } catch {}
+    if (!this.inWater()) return true
+    // Niet gelukt (bijvoorbeeld achter een rotswand): die plek en alles ernaast een tijd overslaan.
+    for (let x = -1; x <= 1; x++) {
+      for (let y = -2; y <= 0; y++) {
+        for (let z = -1; z <= 1; z++) this.badLand.set(land.offset(x, y, z).toString(), Date.now() + 3 * 60_000)
+      }
+    }
+    if (this.online) await this.digOut()
     return !this.inWater()
   }
 
@@ -798,9 +939,20 @@ class PlayerBot {
     await this.equipWeapon()
     bot.pathfinder.setGoal(new goals.GoalFollow(target, 2), true)
     const start = Date.now()
+    let last = bot.entity.position.clone()
+    let lastMove = start
+    let stuck = false
     try {
       while (this.online && target.isValid && Date.now() - start < 60_000) {
-        if (bot.entity.position.distanceTo(target.position) < 3.2) {
+        const close = bot.entity.position.distanceTo(target.position) < 3.2
+        if (close || bot.entity.position.distanceTo(last) > 0.7) {
+          last = bot.entity.position.clone()
+          lastMove = Date.now()
+        } else if (this.standsStill(lastMove)) {
+          stuck = true
+          break
+        }
+        if (close) {
           await bot.lookAt(target.position.offset(0, target.height * 0.8, 0))
           bot.attack(target)
           await sleep(650)
@@ -811,6 +963,13 @@ class PlayerBot {
       }
     } finally {
       bot.pathfinder.setGoal(null)
+    }
+    if (stuck && this.online) {
+      debug(this.name, `komt niet bij ${target.name}, geeft het op`)
+      this.stats.stuck++
+      await this.unstuck(target.position)
+      this.checkRejoin()
+      return
     }
     await this.collectDrops()
   }
@@ -1233,7 +1392,8 @@ class PlayerBot {
 
   onHurt () {
     const bot = this.bot
-    if (this.defending || !this.online) return
+    // Verdrinken doet ook pijn: dan eerst boven water komen, niet een mob achterna.
+    if (this.defending || this.surfacing || !this.online) return
     // 16 blokken: skeletons schieten van een afstand.
     const attacker = bot.nearestEntity((e) => HOSTILE.has(e.name) && e.position.distanceTo(bot.entity.position) < 16)
     if (!attacker) return

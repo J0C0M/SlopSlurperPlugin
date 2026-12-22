@@ -115,7 +115,9 @@ Dat zie je op het dashboard terug bij "met wie speelt iemand". Het rapport na el
 
 Begin- en eindtijden schuiven per dag een beetje, en niet elke dag wordt er gespeeld. Bij het starten zie je per bot wanneer hij begint. Zo krijg je realistische activiteit per uur en per dag, maar dan moeten de bots wel lang (dagen) draaien.
 
-**Lopen en vastzitten.** Bots kiezen eerst een route waarbij ze niet graven of bouwen. Alleen als die er niet is, hakken ze door een heuvel of bouwen ze een opstapje. Dat lijkt meer op een echte speler en houdt de data schoon: blokken die alleen voor de route gebroken of geplaatst worden, komen anders ook in je trackers. Zit een bot toch vast, dan springt hij een andere kant op. Blijft hij op dezelfde plek vastzitten, dan logt hij uit en na een paar seconden weer in, en maakt hij zijn sessie af. Dat geeft een extra sessie in de data.
+**Lopen en vastzitten.** Bots kiezen eerst een route waarbij ze niet graven of bouwen. Alleen als die er niet is, hakken ze door een heuvel of bouwen ze een opstapje. Dat lijkt meer op een echte speler en houdt de data schoon: blokken die alleen voor de route gebroken of geplaatst worden, komen anders ook in je trackers. Zit een bot toch vast, dan springt hij een andere kant op. Blijft hij op dezelfde plek vastzitten, dan logt hij uit en na een paar seconden weer in, en maakt hij zijn sessie af. Dat geeft een extra sessie in de data. In het water logt hij niet opnieuw in, want dan komt hij op dezelfde plek terug met minder lucht. Kan hij een dier of mob niet bereiken, dan geeft hij die jacht op.
+
+**Water.** Een bot in het water zwemt naar de dichtstbijzijnde kant. Een kant die onbereikbaar blijkt, slaat hij 3 minuten over. Zit hij onder een plafond, zoals in een ondergelopen grot, dan hakt hij boven zijn hoofd een luchtbel en daarna opzij een richel om op te klimmen.
 
 Door afronding bij botsingen liep Mineflayer soms een blok in, waarna Paper de bot elke tick terugzette. Twee dingen lossen dat samen op: een fractie bredere hitbox (`playerHalfWidth` in `bots.js`) en een kleine marge in de botsingsberekening (`patches/prismarine-physics`). Haal geen van beide weg: dan lopen bots voortdurend vast.
 
@@ -147,7 +149,7 @@ Wil je zien wat een bot precies doet, zet dan eerst `$env:BOTS_DEBUG=1` (Bash: `
 | `bots/progress.js` | Het doelenpad: verzamelen, maken, smelten, mijnen, eten en overleven |
 | `bots/schedule.js` | De speelschema's en hun tijden |
 | `bots/report.js` | Het rapport per run |
-| `bots/patches/` | Patches op `mineflayer-pathfinder` (van Mindcraft) en `prismarine-physics` (eigen fix). Die worden bij elke `npm ci` automatisch toegepast (via `patch-package`) |
+| `bots/patches/` | Patches op `mineflayer-pathfinder` (van Mindcraft, plus een eigen fix voor routes met een sprong) en `prismarine-physics` (eigen fix). Die worden bij elke `npm ci` automatisch toegepast (via `patch-package`) |
 | `bots/state/` | Per bot zijn mijlpalen, mijningang en huis (niet in git) |
 | `bots/reports/` | Rapporten van eerdere runs (niet in git) |
 
