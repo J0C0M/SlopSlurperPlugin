@@ -18,15 +18,21 @@ const COAL = /^(coal|charcoal)$/
 const RAW_MEAT = /^(beef|porkchop|mutton|chicken|rabbit)$/
 const COOKED_MEAT = /^cooked_(beef|porkchop|mutton|chicken|rabbit)$/
 const BAD_FOOD = /rotten_flesh|spider_eye|poisonous|pufferfish|suspicious|chorus|^chicken$/
+const GOLDEN_APPLE = /^(enchanted_)?golden_apple$/
 const ANIMALS = new Set(['cow', 'pig', 'sheep', 'chicken', 'rabbit'])
-const JUNK = /^(dirt|grass_block|gravel|sand|granite|diorite|andesite|tuff|cobbled_deepslate|calcite|rotten_flesh|spider_eye|.*_sapling|leaf_litter|string|feather)$/
+const JUNK = /^(dirt|grass_block|gravel|sand|granite|diorite|andesite|tuff|cobbled_deepslate|calcite|rotten_flesh|spider_eye|.*_sapling|leaf_litter)$/
+// Van deze bewaart hij één stapel: aarde om te bouwen, draad en veren voor een boog en pijlen.
+const KEEP_ONE = /^(dirt|string|feather)$/
 const ARMOR = { helmet: 'head', chestplate: 'torso', leggings: 'legs', boots: 'feet' }
+// Van slecht naar goed. Niet hetzelfde als gereedschap: leer en maliën bestaan alleen als armor.
+const ARMOR_TIERS = ['leather', 'copper', 'golden', 'chainmail', 'iron', 'diamond', 'netherite']
 const TIERS = ['wooden', 'stone', 'copper', 'golden', 'iron', 'diamond', 'netherite']
 // Bij zoveel keer gebruiken over maakt hij een nieuw houweel. Zonder hout op zak eerder: dan moet hij
 // nog naar boven, en onderweg hakt hij ook. Ander gereedschap vervangt hij pas als het bijna op is.
 const WORN_PICKAXE = 25
 const WORN_PICKAXE_NO_WOOD = 50
 const WORN_OTHER = 10
+const SAFE_DROP = 3 // zoveel blokken vallen doet geen pijn
 const SIDES = [new Vec3(1, 0, 0), new Vec3(-1, 0, 0), new Vec3(0, 0, 1), new Vec3(0, 0, -1)]
 const AROUND = [...SIDES, new Vec3(0, 1, 0), new Vec3(0, -1, 0)]
 // Valt naar beneden als het blok eronder verdwijnt: een bot die eronder staat, stikt.
@@ -112,6 +118,7 @@ module.exports = function install (PlayerBot, { withTimeout, isProtected, debug,
       if (!this.online) throw new Interrupted('offline')
       if (this.freeing) throw new Interrupted('hoofd in een blok')
       if (this.surfacing) throw new Interrupted('bijna verdronken')
+      if (this.dodging) throw new Interrupted('ontwijkt een creeper')
       if (this.defending) throw new Interrupted('wordt aangevallen')
       if (this.deaths !== this.deathsAtStart) throw new Interrupted('doodgegaan')
       if (Date.now() > this.stepDeadline) throw new Interrupted('tijd om')
@@ -132,9 +139,10 @@ module.exports = function install (PlayerBot, { withTimeout, isProtected, debug,
       return t > 12800 && t < 23200
     },
 
+    // Hoeveel stukken goede armor hij draagt (ijzer of beter).
     armorPieces () {
       const eq = this.bot.entity.equipment || []
-      return eq.filter((it) => it && /^iron_(helmet|chestplate|leggings|boots)$/.test(it.name)).length
+      return eq.filter((it) => it && /^(iron|diamond|netherite)_(helmet|chestplate|leggings|boots)$/.test(it.name)).length
     },
 
     // Alles wat hij bij zich heeft, ook wat hij draagt of in zijn andere hand houdt.
@@ -1024,6 +1032,18 @@ module.exports = function install (PlayerBot, { withTimeout, isProtected, debug,
       })
     },
 
+    // Is er naast dit blok een plek met grond eronder? Hoog in de wand of het plafond van een grot moet hij
+    // bouwen om erbij te komen, en dan valt hij makkelijk dood.
+    hasFooting (pos) {
+      const solid = (p) => this.bot.blockAt(p)?.boundingBox === 'block'
+      return AROUND.some((d) => {
+        const p = pos.plus(d)
+        if (solid(p)) return false
+        for (let y = 1; y <= SAFE_DROP + 1; y++) if (solid(p.offset(0, -y, 0))) return true
+        return false
+      })
+    },
+
     liquidAt (pos) {
       return AROUND.some((d) => /water|lava/.test(this.bot.blockAt(pos.plus(d))?.name || ''))
     },
@@ -1036,7 +1056,7 @@ module.exports = function install (PlayerBot, { withTimeout, isProtected, debug,
       const now = Date.now()
       return this.bot.findBlocks({ matching: this.blockIds(re), maxDistance, count: 200 })
         .filter((p) => !isProtected(p) && !(this.skipBlocks.get(p.toString()) > now) &&
-          !this.fallsOn(p) && (!exposed || this.isExposed(p)))
+          !this.fallsOn(p) && (!exposed || (this.isExposed(p) && this.hasFooting(p))))
     },
 
     exposedNear (re, maxDistance) {
@@ -1122,12 +1142,19 @@ module.exports = function install (PlayerBot, { withTimeout, isProtected, debug,
         this.guard()
         if (!this.underground()) return
       }
-      this.guard()
-      try {
-        await this.goto(new goals.GoalY(Math.max(70, Math.floor(this.bot.entity.position.y) + 10)), 60_000)
-      } catch (err) {
+      const worn = () => this.wornTool() === 'pickaxe'
+      for (let tries = 0; tries < 3; tries++) {
         this.guard()
-        debug(this.name, 'komt niet boven de grond:', err.message)
+        await this.replaceWorn()
+        try {
+          await this.goto(new goals.GoalY(Math.max(70, Math.floor(this.bot.entity.position.y) + 10)), 60_000, worn)
+          return
+        } catch (err) {
+          this.guard()
+          if (worn()) continue // onderweg versleten: eerst een nieuwe, dan verder omhoog
+          debug(this.name, 'komt niet boven de grond:', err.message)
+          return
+        }
       }
     },
 
@@ -1366,12 +1393,15 @@ module.exports = function install (PlayerBot, { withTimeout, isProtected, debug,
 
     async wearBest () {
       const bot = this.bot
+      const tier = (it) => ARMOR_TIERS.indexOf(it.name.split('_')[0])
+      const gold = await this.wearGold()
       for (const [piece, dest] of Object.entries(ARMOR)) {
+        if (piece === gold) continue
         const best = bot.inventory.items()
           .filter((it) => it.name.endsWith(`_${piece}`))
-          .sort((a, b) => TIERS.indexOf(b.name.split('_')[0]) - TIERS.indexOf(a.name.split('_')[0]))[0]
+          .sort((a, b) => tier(b) - tier(a))[0]
         const worn = bot.inventory.slots[bot.getEquipmentDestSlot(dest)]
-        if (best && (!worn || TIERS.indexOf(best.name.split('_')[0]) > TIERS.indexOf(worn.name.split('_')[0]))) {
+        if (best && (!worn || tier(best) > tier(worn))) {
           try { await bot.equip(best, dest) } catch {}
         }
       }
@@ -1381,17 +1411,37 @@ module.exports = function install (PlayerBot, { withTimeout, isProtected, debug,
       }
     },
 
+    // In de Nether vallen piglins iedereen aan die geen goud draagt. Eén stuk is genoeg; liefst laarzen,
+    // want die beschermen het minst. Geeft terug welk stuk van goud moet blijven, of null.
+    async wearGold () {
+      const bot = this.bot
+      if (!/nether/.test(bot.game.dimension)) return null
+      const pieces = Object.keys(ARMOR).reverse()
+      const slot = (piece) => bot.getEquipmentDestSlot(ARMOR[piece])
+      const worn = pieces.find((piece) => bot.inventory.slots[slot(piece)]?.name === `golden_${piece}`)
+      if (worn) return worn
+      const piece = pieces.find((p) => this.hasItem(new RegExp(`^golden_${p}$`)))
+      if (!piece) return null
+      try { await bot.equip(bot.inventory.items().find((it) => it.name === `golden_${piece}`), ARMOR[piece]) } catch { return null }
+      return piece
+    },
+
     async eatIfHungry () {
       const bot = this.bot
       const hurt = bot.health < 14 && bot.food < 20
-      if (bot.food >= 15 && !hurt) return
+      // Een gouden appel geneest, ook met een volle maag: alleen voor nood.
+      // Na een appel duurt genezen even: niet meteen de volgende opeten.
+      const apple = bot.health <= 6 && !(this.appleAt > Date.now() - 20_000) && bot.inventory.items().find((it) => GOLDEN_APPLE.test(it.name))
+      if (bot.food >= 15 && !hurt && !apple) return
       const foods = bot.registry.foodsByName
-      const food = bot.inventory.items()
-        .filter((it) => foods[it.name] && (!BAD_FOOD.test(it.name) || bot.food < 6))
+      const food = apple || bot.inventory.items()
+        .filter((it) => foods[it.name] && !GOLDEN_APPLE.test(it.name) && (!BAD_FOOD.test(it.name) || bot.food < 6))
         .sort((a, b) => foods[b.name].foodPoints - foods[a.name].foodPoints)[0]
       if (!food) return
+      this.holdShield(false)
       try {
         await bot.equip(food, 'hand')
+        if (food === apple) this.appleAt = Date.now()
         await withTimeout(bot.consume(), 5000)
         debug(this.name, `eet ${food.name}`)
       } catch {}
@@ -1404,7 +1454,7 @@ module.exports = function install (PlayerBot, { withTimeout, isProtected, debug,
       const seen = {}
       for (const it of bot.inventory.items()) {
         seen[it.name] = (seen[it.name] || 0) + 1
-        const tooMuch = (JUNK.test(it.name) && seen[it.name] > (it.name === 'dirt' ? 1 : 0)) || (it.name === 'cobblestone' && seen[it.name] > 3)
+        const tooMuch = (JUNK.test(it.name) && !KEEP_ONE.test(it.name)) || (KEEP_ONE.test(it.name) && seen[it.name] > 1) || (it.name === 'cobblestone' && seen[it.name] > 3)
         if (!tooMuch) continue
         try { await bot.tossStack(it) } catch {}
         await sleep(200)
