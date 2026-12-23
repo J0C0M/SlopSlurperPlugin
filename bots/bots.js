@@ -105,10 +105,15 @@ const TARGET_MOBS = new Set([
   'cow', 'pig', 'sheep', 'chicken', 'rabbit'
 ])
 const HOSTILE = new Set(['zombie', 'skeleton', 'spider', 'creeper', 'husk', 'drowned', 'slime', 'witch', 'cave_spider'])
+// Schieten van een afstand: met een schild loopt hij erop af in plaats van weg.
+const SHOOTERS = new Set(['skeleton', 'stray', 'bogged', 'parched'])
+const CREEPER_NEAR = 5 // een creeper begint te sissen op 3 blokken en ontploft 1,5 seconde later
+const CREEPER_SWELL = 16 // metadata: 1 = sist
 const REPLACEABLE = new Set(['air', 'cave_air', 'short_grass', 'tall_grass', 'fern', 'large_fern', 'snow', 'dead_bush'])
 const NOT_GROUND = /(_leaves|_log|water|lava|ice)$/
 // Blokken waar je onder water in zit: wie hier met zijn hoofd in zit, verliest lucht.
 const WATERY = /^(water|bubble_column|kelp|kelp_plant|seagrass|tall_seagrass)$/
+const AIR_LOW_CEILING = 14 // onder een plafond duurt boven komen langer: eerder beginnen
 const AIR_LOW = 10 // van 20: met minder lucht dan dit stopt de bot alles en zwemt hij naar boven
 const CHAT_LINES = [
   'hoi allemaal', 'iemand ijzer gevonden?', 'ik ga even minen', 'mooi weer vandaag',
@@ -130,6 +135,13 @@ const TABLE_SPOT = new Vec3(1, 0, 1)
 const CHEST_SPOT = new Vec3(-1, 0, 1)
 
 // ---------- hulpfuncties ----------
+
+// In minecraft-data staan ertsen, obsidiaan en metaalblokken bij een materiaal zonder snelheden voor
+// houwelen. Mineflayer wacht daardoor veel te lang: ijzererts 4,5 seconde in plaats van 1,2. Het zijn
+// allemaal houweelblokken, dus gelden de snelheden daarvan.
+function fixOreSpeed (registry) {
+  registry.materials.incorrect_for_wooden_tool = registry.materials['mineable/pickaxe']
+}
 
 const debug = (...args) => { if (process.env.BOTS_DEBUG) console.log('  [debug]', ...args) }
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -376,8 +388,11 @@ class PlayerBot {
         // afronding als botsing en zet hem elke tick terug. Een fractie breder voorkomt dat. Werkt
         // samen met patches/prismarine-physics (marge in de botsingen); ze zijn allebei nodig.
         bot.physics.playerHalfWidth = 0.30001
+        fixOreSpeed(bot.registry)
         this.online = true
         this.defending = false
+        this.dodging = false
+        this.blocking = false
         this.freeing = false
         this.surfacing = false
         this.floating = false
@@ -388,6 +403,7 @@ class PlayerBot {
           this.freeHead()
           this.watchWater()
           this.swimUp()
+          this.watchCreeper()
         }, 200)
         this.moves = { gentle: this.makeMovements(true), rough: this.makeMovements(false) }
         bot.pathfinder.setMovements(this.moves.gentle)
@@ -399,7 +415,7 @@ class PlayerBot {
       bot.on('death', () => {
         this.deaths++
         this.log('dood gegaan')
-        if (bot.entity) this.deathSpot = { pos: bot.entity.position.clone(), t: Date.now() }
+        if (bot.entity) this.rememberDeath(bot.entity.position.clone())
         bot.pathfinder.setGoal(null)
       })
       bot.on('entityHurt', (entity) => {
@@ -425,13 +441,23 @@ class PlayerBot {
     })
   }
 
+  // Na een dood gaat hij zijn spullen halen (zie recover). Gaat hij daarbij weer dood in de buurt, dan
+  // is het daar te gevaarlijk: anders loopt hij zonder uitrusting steeds langs hetzelfde skelet.
+  rememberDeath (pos) {
+    const last = this.lastDeath
+    const again = last && Date.now() - last.t < 5 * 60_000 && last.pos.distanceTo(pos) < 48
+    this.lastDeath = { pos, t: Date.now() }
+    this.deathSpot = again ? null : this.lastDeath
+    if (again) this.log('laat zijn spullen liggen, het is daar te gevaarlijk')
+  }
+
   // Kiest steeds een volgende activiteit, zolang de bot online is.
   async brain () {
     await sleep(rand(2000, 5000))
     if (!this.state.spread && !opts.only) await this.spreadOut().catch(() => {})
     while (this.online) {
       // Terugvechten (onHurt) gaat voor; pas daarna weer een eigen activiteit.
-      while ((this.defending || this.freeing || this.surfacing) && this.online) await sleep(200)
+      while ((this.defending || this.dodging || this.freeing || this.surfacing) && this.online) await sleep(200)
       if (!this.online) break
       // Nooit een activiteit beginnen terwijl hij in het water ligt: eerst naar de kant.
       if (this.inWater()) await this.getOutOfWater().catch(() => {})
@@ -455,6 +481,7 @@ class PlayerBot {
       this.busy = true
       try {
         await this.eatIfHungry()
+        await this.replaceWorn()
         if (activity === 'joinFriend') await this.joinFriend(invite.from)
         else await this[activity]()
       } catch (err) {
@@ -508,9 +535,19 @@ class PlayerBot {
     bot.pathfinder.setMovements(moves)
   }
 
-  // Met `until` stopt hij onderweg zodra dat waar is (en mislukt de goto).
-  async goto (goal, ms = 45_000, until = null) {
+  // Met `until` stopt hij onderweg zodra dat waar is (en mislukt de goto). Tijdens een redding uit het
+  // water mag alleen de redding zelf lopen (`rescue`): een activiteit die nog bezig is, stuurt hem anders
+  // weer naar beneden.
+  async goto (goal, ms = 45_000, until = null, rescue = false) {
     const bot = this.bot
+    if (this.surfacing && !rescue) {
+      await sleep(500)
+      throw new Timeout('bijna verdronken')
+    }
+    if (this.dodging) {
+      await sleep(500)
+      throw new Timeout('ontwijkt een creeper')
+    }
     this.chooseMovements(goal)
     let last = bot.entity.position.clone()
     let lastMove = Date.now()
@@ -533,7 +570,7 @@ class PlayerBot {
     } catch (err) {
       if (stuck) {
         this.stats.stuck++
-        await this.unstuck(goal)
+        await this.unstuck(goal, rescue)
         this.checkRejoin()
         throw new Timeout('vast komen te zitten')
       }
@@ -571,8 +608,9 @@ class PlayerBot {
   }
 
   // Losmaken: met springen ingedrukt richting het doel (of willekeurig) lopen of zwemmen.
-  async unstuck (goal) {
+  async unstuck (goal, rescue = false) {
     const bot = this.bot
+    if (this.surfacing && !rescue) return // de redding stuurt nu
     const p = bot.entity.position
     const feet = p.floored()
     const inWater = this.inWater()
@@ -614,6 +652,11 @@ class PlayerBot {
   watchWater () {
     const bot = this.bot
     if (!this.online || !bot.entity || bot.health <= 0) return
+    // De redding stuurt zelf. Hier de springtoets loslaten zodra hij even boven komt, laat hem weer zinken.
+    if (this.surfacing) {
+      this.floating = false
+      return
+    }
     const headWet = this.headInWater()
     if (!bot.entity.isInWater && !headWet) {
       if (this.floating) {
@@ -622,8 +665,8 @@ class PlayerBot {
       }
       return
     }
-    if (this.surfacing) return
-    if (headWet && (bot.oxygenLevel ?? 20) <= AIR_LOW) {
+    const air = bot.oxygenLevel ?? 20
+    if (headWet && (air <= AIR_LOW || (air <= AIR_LOW_CEILING && this.ceilingAbove()))) {
       this.rescueFromWater()
       return
     }
@@ -648,6 +691,8 @@ class PlayerBot {
       bot.pathfinder.setGoal(null)
       bot.stopDigging()
       bot.clearControlStates()
+      // Een plafond boven zijn hoofd: vaak is er vlakbij wel lucht, en zwemmen gaat sneller dan hakken.
+      if (this.ceilingAbove()) await this.swimToAir(alive)
       await bot.look(bot.entity.yaw, Math.PI / 2, true)
       bot.setControlState('jump', true)
       const end = Date.now() + 6000
@@ -655,11 +700,78 @@ class PlayerBot {
       // Een plafond (ondergelopen grot, ijs): omhoog zwemmen kan niet, dus hakt hij zich naar boven.
       if (alive() && this.headInWater() && this.ceilingAbove()) await this.digOut()
       // Boven, of het hakken lukte niet: naar de kant.
-      if (alive()) await this.getOutOfWater(20_000)
+      if (alive()) await this.getOutOfWater(20_000, true)
     } catch {} finally {
       if (this.online) bot.setControlState('jump', false)
       this.surfacing = false
     }
+  }
+
+  // De kortste zwemroute naar een plek waar zijn hoofd boven water is, of null. Alleen door water en
+  // lucht: hakken gebeurt pas als dit niets oplevert (zie digOut).
+  pathToAir (maxSteps = 24) {
+    const bot = this.bot
+    const start = bot.entity.position.floored()
+    const open = (p) => {
+      const b = bot.blockAt(p)
+      return !!b && b.boundingBox === 'empty' && !/lava/.test(b.name)
+    }
+    const wet = (p) => {
+      const b = bot.blockAt(p)
+      return WATERY.test(b.name) || b.getProperties?.().waterlogged === true
+    }
+    const steps = [[0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, -1, 0]]
+    const seen = new Set([start.toString()])
+    let edge = [{ p: start, from: null }]
+    for (let i = 0; i < maxSteps && edge.length && seen.size < 6000; i++) {
+      const next = []
+      for (const node of edge) {
+        for (const [x, y, z] of steps) {
+          const p = node.p.offset(x, y, z)
+          const key = p.toString()
+          if (seen.has(key)) continue
+          seen.add(key)
+          const head = p.offset(0, 1, 0)
+          if (!open(p) || !open(head)) continue
+          const step = { p, from: node }
+          if (!wet(head)) {
+            // Lucht. Hij moet er wel kunnen blijven: drijvend, of met een vloer onder zich.
+            if (!wet(p) && open(p.offset(0, -1, 0))) continue
+            const path = []
+            for (let n = step; n.from; n = n.from) path.unshift(n.p)
+            return path
+          }
+          next.push(step)
+        }
+      }
+      edge = next
+    }
+    return null
+  }
+
+  // Zelf sturen, stap voor stap: de pathfinder is onder water te traag en te onzeker.
+  async swimToAir (alive) {
+    const bot = this.bot
+    const path = this.pathToAir()
+    if (!path) return false
+    debug(this.name, `zwemt naar lucht, ${path.length} blokken`)
+    for (const p of path) {
+      const end = Date.now() + 2000
+      while (alive() && this.headInWater() && Date.now() < end) {
+        const me = bot.entity.position
+        const dx = p.x + 0.5 - me.x
+        const dz = p.z + 0.5 - me.z
+        const flat = Math.sqrt(dx * dx + dz * dz)
+        if (flat < 0.35 && Math.abs(p.y - me.y) < 0.6) break
+        if (flat > 0.15) await bot.look(Math.atan2(-dx, -dz), 0, true)
+        bot.setControlState('forward', flat > 0.15)
+        bot.setControlState('jump', p.y > me.y - 0.3)
+        await sleep(50)
+      }
+      if (!alive() || !this.headInWater()) break
+    }
+    bot.setControlState('forward', false)
+    return alive() && !this.headInWater()
   }
 
   // Het blok dat hem tegenhoudt als hij recht omhoog zwemt, als hij daar bij kan. Anders null.
@@ -702,7 +814,7 @@ class PlayerBot {
     const before = this.surfacing
     this.surfacing = true // houdt al het andere werk en de andere vangnetten tegen
     try {
-      if (!await this.digAirPocket(alive)) return false
+      if (this.headInWater() && !await this.swimToAir(alive) && !await this.digAirPocket(alive)) return false
       return await this.digLedge(alive)
     } finally {
       if (this.online) this.bot.clearControlStates()
@@ -720,7 +832,7 @@ class PlayerBot {
     const feet = bot.entity.position.floored()
     if ([1, 2].some((y) => bot.blockAt(feet.offset(0, -y, 0))?.boundingBox === 'block')) {
       bot.setControlState('jump', false)
-      for (let i = 0; i < 15 && alive() && !bot.entity.onGround; i++) await sleep(100)
+      for (let i = 0; i < 40 && alive() && !bot.entity.onGround; i++) await sleep(100)
     }
     for (let y = 0; y <= 1; y++) {
       if (!alive() || !await this.digUnderWater(bot.blockAt(top.offset(0, y, 0)))) return false
@@ -747,6 +859,17 @@ class PlayerBot {
     }
   }
 
+  // Met zijn hoofd boven water even wachten tot zijn lucht weer vol is (ruim 3 seconden).
+  async catchBreath (alive) {
+    for (let i = 0; i < 35 && alive() && !this.headInWater() && (this.bot.oxygenLevel ?? 20) < 19; i++) await sleep(100)
+  }
+
+  // Hoe lang hakken aan dit blok duurt terwijl hij drijft met zijn hoofd boven water.
+  floatDigTime (block) {
+    if (!block || block.boundingBox !== 'block') return 0
+    return block.digTime(this.toolFor(block)?.type ?? null, false, false, true, [], {})
+  }
+
   // Drijvend in een gat: opzij twee blokken weghakken, net boven het water, en erin klimmen.
   async digLedge (alive) {
     const bot = this.bot
@@ -764,6 +887,9 @@ class PlayerBot {
       const floor = level.plus(d)
       if (!alive()) return false
       bot.setControlState('jump', true) // blijven drijven
+      await this.catchBreath(alive)
+      // Erts kan drijvend wel 20 seconden duren: dan liever een andere kant.
+      if ([1, 2].some((y) => this.floatDigTime(bot.blockAt(floor.offset(0, y, 0))) > 8000)) continue
       if (!solid(floor)) {
         const item = bot.inventory.items().find((it) => /^(cobblestone|dirt|cobbled_deepslate)$/.test(it.name))
         if (!item || !await this.placeAt(floor, item)) continue
@@ -800,18 +926,24 @@ class PlayerBot {
   }
 
   // Uit het water naar de dichtstbijzijnde kant. Geen kant in de buurt: een stuk zwemmen.
-  async getOutOfWater (ms = 30_000) {
+  async getOutOfWater (ms = 30_000, rescue = false) {
+    // Loopt er al een redding, dan die laten uitwerken. Twee tegelijk breken elkaars hakken af, en dan
+    // komt hij er niet op tijd uit.
+    while (this.surfacing && !rescue && this.online) await sleep(200)
     if (!this.inWater()) return true
     const land = this.nearestLand()
     debug(this.name, 'ligt in het water, gaat naar de kant', land ? land.toString() : '(geen kant gevonden)')
     if (!land) {
-      await this.unstuck(null)
+      // Met zijn hoofd onder water meteen naar lucht: eerst wat rondzwemmen kost alleen maar adem.
+      if (!this.headInWater()) await this.unstuck(null, rescue)
       if (this.inWater()) await this.digOut()
       return !this.inWater()
     }
     try {
-      await this.goto(new goals.GoalNear(land.x, land.y, land.z, 1), ms)
+      await this.goto(new goals.GoalNear(land.x, land.y, land.z, 1), ms, null, rescue)
     } catch {}
+    // Onderweg kan de redding zijn begonnen: niet ertussen komen.
+    while (this.surfacing && !rescue && this.online) await sleep(200)
     if (!this.inWater()) return true
     // Niet gelukt (bijvoorbeeld achter een rotswand): die plek en alles ernaast een tijd overslaan.
     for (let x = -1; x <= 1; x++) {
@@ -829,7 +961,11 @@ class PlayerBot {
     const bot = this.bot
     const deadline = Date.now() + totalMs
     let noPath = 0
+    // Een lange weg gaat vaak door steen: ook dan op tijd een nieuw houweel maken.
+    const worn = () => this.wornTool() === 'pickaxe'
     while (this.online && Date.now() < deadline && noPath < 3) {
+      if (this.surfacing) return false
+      await this.replaceWorn()
       const here = bot.entity.position
       const dx = target.x - here.x
       const dz = target.z - here.z
@@ -838,12 +974,13 @@ class PlayerBot {
       try {
         if (dist > 50) {
           const f = 45 / dist
-          await this.goto(new goals.GoalNearXZ(here.x + dx * f, here.z + dz * f, 4), 60_000)
+          await this.goto(new goals.GoalNearXZ(here.x + dx * f, here.z + dz * f, 4), 60_000, worn)
         } else {
-          await this.goto(new goals.GoalNear(target.x, target.y, target.z, range), 60_000)
+          await this.goto(new goals.GoalNear(target.x, target.y, target.z, range), 60_000, worn)
           return true
         }
       } catch (err) {
+        if (worn()) continue
         debug(this.name, `walkTo ${target.floored()} vanaf ${here.floored()} (${dist.toFixed(0)} blokken):`, err.message)
         if (!(err instanceof Timeout) && !/No path|Path was stopped|goal was changed|Took to long/i.test(err.message)) throw err
         if (/Took to long|No path/i.test(err.message)) noPath++
@@ -888,7 +1025,7 @@ class PlayerBot {
       try {
         await this.goto(new goals.GoalLookAtBlock(block.position, bot.world), 30_000)
       } catch {
-        if (!this.online || this.defending) return
+        if (!this.online || this.defending || this.surfacing) return
         // Onbereikbaar (bijv. hoog in een boom): een tijdje overslaan, anders kiest hij steeds hetzelfde blok.
         this.skipBlocks.set(block.position.toString(), Date.now() + 5 * 60_000)
         continue
@@ -946,7 +1083,7 @@ class PlayerBot {
     let lastMove = start
     let stuck = false
     try {
-      while (this.online && target.isValid && Date.now() - start < 60_000) {
+      while (this.online && !this.surfacing && !this.dodging && target.isValid && Date.now() - start < 60_000) {
         const close = bot.entity.position.distanceTo(target.position) < 3.2
         if (close || bot.entity.position.distanceTo(last) > 0.7) {
           last = bot.entity.position.clone()
@@ -956,17 +1093,26 @@ class PlayerBot {
           break
         }
         if (close) {
+          this.holdShield(false)
           await bot.lookAt(target.position.offset(0, target.height * 0.8, 0))
           bot.attack(target)
+          // Tussen twee slagen het schild omhoog, zoals een speler.
+          if (HOSTILE.has(target.name) || SHOOTERS.has(target.name)) this.holdShield(true)
           await sleep(650)
         } else {
+          // Naar een skelet toe lopen met het schild voor zich.
+          if (SHOOTERS.has(target.name)) this.holdShield(this.canSee(target))
           await sleep(200)
         }
         if (bot.health < 6) break // wegrennen bij weinig hartjes
       }
     } finally {
-      bot.pathfinder.setGoal(null)
+      if (!this.dodging) {
+        this.holdShield(false)
+        bot.pathfinder.setGoal(null)
+      }
     }
+    if (this.dodging) return
     if (stuck && this.online) {
       debug(this.name, `komt niet bij ${target.name}, geeft het op`)
       this.stats.stuck++
@@ -987,6 +1133,8 @@ class PlayerBot {
     while (this.online && Date.now() < end) {
       // Niet blijven dobberen: AFK in het water is verdrinken.
       if (this.inWater()) await this.getOutOfWater().catch(() => {})
+      // Ook tijdens een pauze eten: anders verhongert hij, of blijft hij met 1 hartje staan.
+      if (!this.defending && !this.dodging) await this.eatIfHungry()
       if (!afk && Math.random() < 0.3) await this.lookAround(1)
       await sleep(5000)
     }
@@ -1122,7 +1270,7 @@ class PlayerBot {
     bot.chat(fill(pick(SOCIAL_LINES), buddy.name))
     const end = Date.now() + ms
     try {
-      while (this.online && buddy.online && Date.now() < end) {
+      while (this.online && !this.surfacing && buddy.online && Date.now() < end) {
         const other = bot.players[buddy.name]?.entity
         if (!other) {
           if (!await this.reach(buddy)) return
@@ -1396,28 +1544,111 @@ class PlayerBot {
   onHurt () {
     const bot = this.bot
     // Verdrinken doet ook pijn: dan eerst boven water komen, niet een mob achterna.
-    if (this.defending || this.surfacing || !this.online) return
+    if (this.defending || this.dodging || this.surfacing || !this.online) return
     // 16 blokken: skeletons schieten van een afstand.
-    const attacker = bot.nearestEntity((e) => HOSTILE.has(e.name) && e.position.distanceTo(bot.entity.position) < 16)
+    const attacker = bot.nearestEntity((e) => (HOSTILE.has(e.name) || SHOOTERS.has(e.name)) && e.position.distanceTo(bot.entity.position) < 16)
     if (!attacker) return
     this.defending = true
     bot.pathfinder.setGoal(null)
     bot.stopDigging()
-    // Wacht tot de huidige activiteit stopt; vecht dan terug, of vlucht bij weinig hartjes.
+    // Wacht tot de huidige activiteit stopt, met het schild naar de aanvaller; vecht dan terug, of vlucht
+    // bij weinig hartjes. Voor een skelet in de verte vlucht hij alleen zonder schild: wegrennen geeft
+    // het skelet vrij schot op zijn rug.
     const defend = async () => {
-      for (let i = 0; i < 50 && this.busy; i++) await sleep(100)
       try {
-        if (attacker.name === 'creeper' || bot.health < 8 || attacker.position.distanceTo(bot.entity.position) > 6) await this.flee(attacker)
+        if (this.canSee(attacker)) await this.shieldTowards(attacker)
+        for (let i = 0; i < 50 && this.busy; i++) await sleep(100)
+        const far = attacker.position.distanceTo(bot.entity.position) > 6
+        const charge = SHOOTERS.has(attacker.name) && this.hasShield() && bot.health >= 10
+        if (attacker.name === 'creeper' || bot.health < 8 || (far && !charge)) await this.flee(attacker)
         else await this.fight(attacker)
+        if (this.online && !this.dodging && bot.health < 8 && attacker.isValid) await this.flee(attacker)
+        if (this.online && !this.dodging && bot.health > 0) await this.eatIfHungry()
       } catch {}
+      if (!this.dodging) this.holdShield(false)
       this.defending = false
     }
     defend()
   }
 
+  // ---------- schild en creepers ----------
+
+  hasShield () {
+    const bot = this.bot
+    return bot.inventory.slots[bot.getEquipmentDestSlot('off-hand')]?.name === 'shield'
+  }
+
+  // Schild omhoog of omlaag. Het blokkeert alles wat van voren komt, een kwart seconde na het optillen.
+  holdShield (up) {
+    up = up && this.hasShield()
+    if (up === this.blocking || !this.online) return
+    this.blocking = up
+    if (up) this.bot.activateItem(true)
+    else this.bot.deactivateItem()
+  }
+
+  async shieldTowards (entity) {
+    if (!this.hasShield()) return
+    this.holdShield(true)
+    await this.bot.lookAt(entity.position.offset(0, entity.height * 0.8, 0), true)
+  }
+
+  // Zit er geen muur tussen? Anders reageert hij op mobs in een gang naast hem.
+  canSee (entity) {
+    const eye = this.bot.entity.position.offset(0, 1.62, 0)
+    const to = entity.position.offset(0, entity.height * 0.8, 0).minus(eye)
+    const dist = to.norm()
+    return dist < 0.5 || !this.bot.world.raycast(eye, to.scaled(1 / dist), dist)
+  }
+
+  // Loopt vijf keer per seconde mee. Wachten tot de creeper schade doet, is te laat.
+  watchCreeper () {
+    const bot = this.bot
+    if (!this.online || !bot.entity || bot.health <= 0 || this.dodging || this.surfacing || this.freeing) return
+    const creeper = bot.nearestEntity((e) => e.name === 'creeper' &&
+      e.position.distanceTo(bot.entity.position) < CREEPER_NEAR && this.canSee(e))
+    if (creeper) this.dodgeCreeper(creeper)
+  }
+
+  // Met een schild: slaan zolang hij niet sist, en de ontploffing met het schild opvangen. Zonder: weg.
+  async dodgeCreeper (creeper) {
+    const bot = this.bot
+    this.dodging = true
+    debug(this.name, `creeper vlakbij (${bot.health.toFixed(0)} hp, ${this.hasShield() ? 'met' : 'zonder'} schild)`)
+    try {
+      bot.pathfinder.setGoal(null)
+      bot.stopDigging()
+      bot.clearControlStates()
+      if (!this.hasShield()) {
+        await this.flee(creeper)
+        return
+      }
+      await this.shieldTowards(creeper)
+      await this.equipWeapon()
+      const end = Date.now() + 12_000
+      let nextHit = 0
+      while (this.online && bot.health > 0 && !this.surfacing && creeper.isValid && Date.now() < end) {
+        const dist = creeper.position.distanceTo(bot.entity.position)
+        if (dist > CREEPER_NEAR + 2) break
+        if (creeper.metadata?.[CREEPER_SWELL] !== 1 && dist < 3.2 && Date.now() > nextHit) {
+          this.holdShield(false)
+          await bot.lookAt(creeper.position.offset(0, creeper.height * 0.8, 0), true)
+          bot.attack(creeper)
+          nextHit = Date.now() + 650
+        }
+        await this.shieldTowards(creeper)
+        await sleep(50)
+      }
+    } catch {} finally {
+      this.holdShield(false)
+      this.dodging = false
+    }
+  }
+
   // Wegrennen van een mob tot hij ver genoeg weg is (of na een paar seconden).
   async flee (from) {
     const bot = this.bot
+    this.holdShield(false)
     debug(this.name, `vlucht voor ${from.name} (${bot.health.toFixed(0)} hp)`)
     bot.pathfinder.setGoal(new goals.GoalInvert(new goals.GoalFollow(from, 20)), true)
     bot.setControlState('sprint', true)

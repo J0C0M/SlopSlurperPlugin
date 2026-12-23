@@ -10,6 +10,7 @@ Een Paper-plugin voor Minecraft **1.21.11** die ingame spelersdata opslaat, zoda
 | `server-template/` | De basisserver: Paper 1.21.11 (build 132), configs en de gedeelde startwereld. | Ja, maar raak hem niet aan |
 | `run/` | Jouw lokale server. Wordt bij de eerste start gekopieerd uit `server-template/`. | Nee (genegeerd) |
 | `vps/` + `vps.ps1` | De gedeelde server op Hetzner aan- en uitzetten. Zie [docs/vps-beheer.md](docs/vps-beheer.md). | Ja |
+| `docs/` | Onder andere de [speelgids](docs/minecraft-uitspelen.md) (Minecraft uitspelen, van spawn tot Ender Dragon) en de [doelen voor de bots](docs/bot-doelen.md) die daaruit volgen. | Ja |
 
 Je speelt en test dus altijd in `run/`. Wat je daar bouwt, kapotmaakt of verandert, komt nooit in een commit. Je pusht alleen wijzigingen aan `plugin/`.
 
@@ -88,13 +89,17 @@ Mac/Linux: `./start-server.sh --bots` en `./start-bots.sh`.
 | `explorer` | loopt veel rond |
 | `lazy` | staat vaak stil en stopt na pickaxe en zwaard |
 
-Het volgende doel volgt uit wat een bot bij zich heeft. Na uitloggen gaat hij dus verder waar hij was. Gaat hij dood, dan probeert hij één keer zijn spullen op te halen; lukt dat niet, dan begint hij bij een eerdere stap. Wie nog geen armor heeft, werkt 's nachts ondergronds of schuilt in een gat. Erts mijnen ze alleen als het aan lucht grenst, dus niet dwars door steen heen gezien. Mijlpalen staan in de log en in `bots/state/`.
+Het volgende doel volgt uit wat een bot bij zich heeft. Na uitloggen gaat hij dus verder waar hij was. Gaat hij dood, dan probeert hij één keer zijn spullen op te halen; lukt dat niet, dan begint hij bij een eerdere stap. Gaat hij binnen 5 minuten in de buurt nog een keer dood, dan laat hij ze liggen. Wie nog geen armor heeft, werkt 's nachts ondergronds of schuilt in een gat. Erts mijnen ze alleen als het aan lucht grenst, dus niet dwars door steen heen gezien. Mijlpalen staan in de log en in `bots/state/`.
 
 **Na ijzer.** Eerst een schaar (2 ijzer): daarmee scheren bots schapen voor wol, in plaats van ze te doden. Met 3 wol van dezelfde kleur maken ze een bed. Voor een hengel hebben ze 2 draad nodig: van een spinnenweb (met een zwaard) of van spinnen. Die zijn er vooral 's nachts, dus overdag doen ze eerst iets anders. Met een bed gaan de meeste bots 's nachts slapen: ze zetten het bed neer, slapen tot het dag is en nemen het weer mee. Met een hengel gaan ze af en toe vissen bij open water; `lazy` en `explorer` het vaakst. Op het dashboard zie je dat terug als scheren, slapen, vangsten en de advancement "Sweet Dreams".
 
 **Boeren en dieren.** Met een stenen schoffel legt een bot een eigen akkertje aan naast water (de plek staat in `bots/state/`). Zaadjes haalt hij uit gras. Hij ploegt, zaait, oogst alleen rijp gewas en zaait meteen opnieuw. Heeft hij een wortel of aardappel (van zombies), dan plant hij die ook. Botten van skeletten gooit hij niet meer weg: daar maakt hij bottenmeel van, voor zijn gewassen. Van graan bakt hij brood, van aardappels gebakken aardappels. Met eten dat een dier lust (graan voor koeien en schapen, zaadjes voor kippen, wortels voor varkens) voert hij twee dieren zodat ze een jong krijgen. `builder` en `lazy` boeren het meest. Let op: gewassen groeien alleen als er een speler in de buurt is, en een volle akker duurt in Minecraft een half uur tot een uur.
 
 **Grind en zand.** Bots graven liever niet onder grind of zand door. Moet het toch, dan blijven ze staan tot alles is nagevallen en weggehakt. Komt hun hoofd toch in een blok, dan hakken ze zich eerst vrij.
+
+**Vechten.** Heeft een bot een schild, dan houdt hij het tussen zijn slagen omhoog en loopt hij met het schild voor zich op skeletten af. Komt een creeper binnen 5 blokken, dan stopt hij meteen met wat hij doet: met een schild slaat hij hem en vangt hij de ontploffing op, zonder schild rent hij weg. In de Nether houdt hij één gouden stuk armor aan, want zonder goud vallen piglins aan. Een gouden appel eet hij alleen in nood (3 hartjes of minder).
+
+**Haksnelheid van ertsen.** In `minecraft-data` staan ertsen en obsidiaan bij een materiaal zonder snelheid voor houwelen, waardoor bots er 4 tot 8 keer te lang over deden. `fixOreSpeed` in `bots.js` herstelt dat bij het inloggen. Vergelijk runs van vóór deze fix dus niet met nieuwe runs: bots krijgen nu sneller ijzer.
 
 **Samen spelen.** Elke bot heeft twee vrienden (de bots naast hem: `Bot_2` is bevriend met `Bot_1` en `Bot_3`). De eerste keer online loopt elke bot een eigen kant op (80 tot 140 blokken), zodat samen zijn niet alleen komt doordat iedereen bij het spawnpunt begint. Daarna zoeken ze elkaar op, meestal een vriend:
 - Is die in de buurt en op dezelfde hoogte, dan lopen ze naar elkaar toe.
@@ -117,7 +122,7 @@ Begin- en eindtijden schuiven per dag een beetje, en niet elke dag wordt er gesp
 
 **Lopen en vastzitten.** Bots kiezen eerst een route waarbij ze niet graven of bouwen. Alleen als die er niet is, hakken ze door een heuvel of bouwen ze een opstapje. Dat lijkt meer op een echte speler en houdt de data schoon: blokken die alleen voor de route gebroken of geplaatst worden, komen anders ook in je trackers. Zit een bot toch vast, dan springt hij een andere kant op. Blijft hij op dezelfde plek vastzitten, dan logt hij uit en na een paar seconden weer in, en maakt hij zijn sessie af. Dat geeft een extra sessie in de data. In het water logt hij niet opnieuw in, want dan komt hij op dezelfde plek terug met minder lucht. Kan hij een dier of mob niet bereiken, dan geeft hij die jacht op.
 
-**Water.** Een bot in het water zwemt naar de dichtstbijzijnde kant. Een kant die onbereikbaar blijkt, slaat hij 3 minuten over. Zit hij onder een plafond, zoals in een ondergelopen grot, dan hakt hij boven zijn hoofd een luchtbel en daarna opzij een richel om op te klimmen.
+**Water.** Een bot in het water zwemt naar de dichtstbijzijnde kant. Een kant die onbereikbaar blijkt, slaat hij 3 minuten over. Zit hij onder een plafond, zoals in een ondergelopen grot, dan zwemt hij eerst naar de dichtstbijzijnde lucht. Is die er niet, dan hakt hij boven zijn hoofd een luchtbel en daarna opzij een richel om op te klimmen.
 
 Door afronding bij botsingen liep Mineflayer soms een blok in, waarna Paper de bot elke tick terugzette. Twee dingen lossen dat samen op: een fractie bredere hitbox (`playerHalfWidth` in `bots.js`) en een kleine marge in de botsingsberekening (`patches/prismarine-physics`). Haal geen van beide weg: dan lopen bots voortdurend vast.
 
