@@ -577,6 +577,9 @@ class PlayerBot {
       throw err
     } finally {
       clearInterval(watch)
+      // Na "geen route" laat de pathfinder zijn doel staan, en dan blijft hij alle toetsen loslaten: een
+      // bot die drijft zakt daardoor naar de bodem.
+      if (this.online && bot.pathfinder.goal === goal) bot.pathfinder.setGoal(null)
       // Volgen (vechten, samen spelen) gebeurt altijd met de zachte manier van lopen.
       if (this.online) bot.pathfinder.setMovements(this.moves.gentle)
     }
@@ -665,7 +668,7 @@ class PlayerBot {
       }
       return
     }
-    const air = bot.oxygenLevel ?? 20
+    const air = this.air()
     if (headWet && (air <= AIR_LOW || (air <= AIR_LOW_CEILING && this.ceilingAbove()))) {
       this.rescueFromWater()
       return
@@ -686,7 +689,7 @@ class PlayerBot {
     this.lastRescue = Date.now()
     const deaths = this.deaths
     const alive = () => this.online && bot.health > 0 && this.deaths === deaths
-    debug(this.name, `onder water met ${bot.oxygenLevel} lucht, zwemt omhoog`)
+    debug(this.name, `onder water met ${this.air()} lucht, zwemt omhoog`)
     try {
       bot.pathfinder.setGoal(null)
       bot.stopDigging()
@@ -774,6 +777,12 @@ class PlayerBot {
     return alive() && !this.headInWater()
   }
 
+  // Zijn eigen lucht, van 0 tot 20. Niet bot.oxygenLevel: Mineflayer zet daar ook de lucht in van vissen
+  // en andere spelers in de buurt, dus die klopt niet.
+  air () {
+    return Math.round((this.bot.entity?.metadata?.[1] ?? 300) / 15)
+  }
+
   // Het blok dat hem tegenhoudt als hij recht omhoog zwemt, als hij daar bij kan. Anders null.
   ceilingAbove () {
     const feet = this.bot.entity.position.floored()
@@ -796,7 +805,9 @@ class PlayerBot {
     try {
       const tool = this.toolFor(block)
       if (tool && bot.heldItem?.type !== tool.type) await bot.equip(tool, 'hand')
-      await withTimeout(bot.dig(block, true), 25_000, () => bot.stopDigging())
+      // Met zijn hoofd boven water is er geen haast: steen met blote handen duurt drijvend bijna 40 seconden.
+      const ms = this.headInWater() ? 25_000 : Math.max(25_000, this.floatDigTime(block) * 1.3)
+      await withTimeout(bot.dig(block, true), Math.min(ms, 60_000), () => bot.stopDigging())
       return true
     } catch {
       return false
@@ -861,7 +872,7 @@ class PlayerBot {
 
   // Met zijn hoofd boven water even wachten tot zijn lucht weer vol is (ruim 3 seconden).
   async catchBreath (alive) {
-    for (let i = 0; i < 35 && alive() && !this.headInWater() && (this.bot.oxygenLevel ?? 20) < 19; i++) await sleep(100)
+    for (let i = 0; i < 35 && alive() && !this.headInWater() && this.air() < 19; i++) await sleep(100)
   }
 
   // Hoe lang hakken aan dit blok duurt terwijl hij drijft met zijn hoofd boven water.
@@ -880,16 +891,21 @@ class PlayerBot {
       if (WATERY.test(bot.blockAt(feet.offset(0, y, 0))?.name || '')) level = feet.offset(0, y, 0)
     }
     if (!level) return !this.inWater()
+    // Boven zijn eigen hoofd moet ook ruimte zijn, anders komt hij niet hoog genoeg om op de richel te stappen.
+    bot.setControlState('jump', true)
+    for (const y of [1, 2]) {
+      if (!alive() || !await this.digUnderWater(bot.blockAt(level.offset(0, y, 0)))) return false
+    }
     const solid = (p) => bot.blockAt(p)?.boundingBox === 'block'
     const sides = [new Vec3(1, 0, 0), new Vec3(-1, 0, 0), new Vec3(0, 0, 1), new Vec3(0, 0, -1)]
       .sort((a, b) => solid(level.plus(b)) - solid(level.plus(a))) // liefst waar al een vloer is
-    for (const d of sides) {
+    // Erts kan drijvend wel 20 seconden duren: dan eerst de andere kanten, en pas als die niet lukken deze.
+    const slow = (d) => [1, 2].some((y) => this.floatDigTime(bot.blockAt(level.plus(d).offset(0, y, 0))) > 8000)
+    for (const d of [...sides.filter((d) => !slow(d)), ...sides.filter(slow)]) {
       const floor = level.plus(d)
       if (!alive()) return false
       bot.setControlState('jump', true) // blijven drijven
       await this.catchBreath(alive)
-      // Erts kan drijvend wel 20 seconden duren: dan liever een andere kant.
-      if ([1, 2].some((y) => this.floatDigTime(bot.blockAt(floor.offset(0, y, 0))) > 8000)) continue
       if (!solid(floor)) {
         const item = bot.inventory.items().find((it) => /^(cobblestone|dirt|cobbled_deepslate)$/.test(it.name))
         if (!item || !await this.placeAt(floor, item)) continue
